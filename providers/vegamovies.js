@@ -9,9 +9,9 @@
 /* =========================================================================
    CONFIG BLOCK: If site changes domain, update ONLY the URLs in this block.
    ========================================================================= */
-var BASE_URL = 'https://vegamovies19.co.in';
+var BASE_URL = 'https://vegamovies23.co.in';
 var BACKUP_URLS = [
-    'https://vegamovies19.co.in',
+    'https://vegamovies23.co.in',
     'https://1vegamovies.shop',
     'https://veqamovies.mobi'
 ];
@@ -220,24 +220,23 @@ async function analyzeCloudStreamHealth(streamUrl) {
     try {
         var isWorkersDev = streamUrl.indexOf('workers.dev') >= 0;
         var reqHeaders = { 'User-Agent': USER_AGENT };
-        if (!isWorkersDev) reqHeaders['Range'] = 'bytes=0-0';
+        if (!isWorkersDev) reqHeaders['Range'] = 'bytes=0-63';
 
         var probeRes = await safeFetch(streamUrl, {
             method: isWorkersDev ? 'HEAD' : 'GET',
             headers: reqHeaders,
             redirect: 'follow'
-        }, 2200);
+        }, 2800);
 
         if (isWorkersDev && (probeRes.status === 405 || probeRes.status === 501)) {
             probeRes = await safeFetch(streamUrl, {
                 method: 'GET',
-                headers: { 'User-Agent': USER_AGENT, 'Range': 'bytes=0-0' },
+                headers: { 'User-Agent': USER_AGENT, 'Range': 'bytes=0-63' },
                 redirect: 'follow'
-            }, 2200);
+            }, 2800);
         }
 
-        if (probeRes.status === 403 || probeRes.status === 404 || probeRes.status === 410 ||
-            (probeRes.status >= 500 && probeRes.status <= 599)) {
+        if (probeRes.status < 200 || probeRes.status >= 400) {
             return false;
         }
         var cType = (probeRes.headers && (probeRes.headers.get('content-type') || probeRes.headers.get('Content-Type'))) || '';
@@ -338,7 +337,11 @@ async function resolveHubCloud(hubUrl) {
 
             if (label.indexOf('FSL Server') >= 0 || label.indexOf('FSLv2 Server') >= 0 ||
                 href.indexOf('r2.cloudflarestorage.com') >= 0 || href.indexOf('r2.dev') >= 0) {
-                servers.push({ serverName: 'FSL R2', displayName: 'FSL R2', url: href, priority: 1, headers: { 'User-Agent': USER_AGENT } });
+                (function(fh) {
+                    asyncTasks.push(analyzeCloudStreamHealth(fh).then(function(ok) {
+                        if (ok) servers.push({ serverName: 'FSL R2', displayName: 'FSL R2', url: fh, priority: 1, headers: { 'User-Agent': USER_AGENT } });
+                    }).catch(function() {}));
+                })(href);
             } else if (label.indexOf('PixelServer') >= 0 || href.indexOf('pixeldrain') >= 0) {
                 if (href.indexOf('negn6f') >= 0) continue;
                 var directPxl = href.replace(/\/u\/([a-zA-Z0-9_-]+)/, '/api/file/$1?download')
@@ -509,7 +512,11 @@ async function searchVegamoviesOnBase(currentBase, query) {
         }
 
         var articles = (html || '').match(/<article[\s\S]*?<\/article>/gi) || [];
-        if (articles.length === 0) return null;
+        if (articles.length === 0) {
+            // Confirm server responded cleanly with non-CF HTML page (not timed out / blocked)
+            var isSiteOk = html && html.length > 1000 && !/Just a moment\.\.\.|cf-turnstile|challenges\.cloudflare\.com/i.test(html);
+            return isSiteOk ? { reachable: true, results: [] } : null;
+        }
 
         var results = [];
         for (var i = 0; i < articles.length; i++) {
@@ -521,36 +528,41 @@ async function searchVegamoviesOnBase(currentBase, query) {
                 results.push({ url: linkMatch[1], title: rawTitle, clean: cleanTitle(rawTitle) });
             }
         }
-        return hasRelevantVegamoviesResult(results, query) ? results : null;
+        return hasRelevantVegamoviesResult(results, query)
+            ? { reachable: true, results: results }
+            : { reachable: true, results: [] };
     } catch (_) {
         return null;
     }
 }
 
 async function searchVegamovies(query) {
-    var seenBases = {};
-    for (var b = 0; b < BACKUP_URLS.length; b++) {
-        var currentBase = BACKUP_URLS[b];
-        if (seenBases[currentBase]) continue;
-        seenBases[currentBase] = true;
-        var baseResults = await searchVegamoviesOnBase(currentBase, query);
-        if (baseResults && baseResults.length > 0) return baseResults;
+    var primaryAttempt = await searchVegamoviesOnBase(BASE_URL, query);
+    if (primaryAttempt && primaryAttempt.reachable) {
+        return primaryAttempt.results;
     }
 
-    if (DYNAMIC_URLS_ENDPOINT) {
-        try {
-            var dynRes = await safeFetch(DYNAMIC_URLS_ENDPOINT, { headers: { 'User-Agent': USER_AGENT } }, 2500);
-            if (dynRes.ok) {
-                var dynData = await dynRes.json();
-                var dynBase = dynData && (dynData.vegamovies || dynData['1vegamovies']);
-                if (dynBase && !seenBases[dynBase]) {
-                    var dynResults = await searchVegamoviesOnBase(dynBase, query);
-                    if (dynResults && dynResults.length > 0) return dynResults;
-                }
-            }
-        } catch (_) {}
+    var otherBases = BACKUP_URLS.filter(function(b) { return b !== BASE_URL; });
+    try {
+        var dynRes = await safeFetch(DYNAMIC_URLS_ENDPOINT, { headers: { 'User-Agent': USER_AGENT } }, 2000);
+        if (dynRes.ok) {
+            var dynData = await dynRes.json();
+            var dynBase = dynData && (dynData.vegamovies || dynData['1vegamovies']);
+            if (dynBase && dynBase !== BASE_URL && otherBases.indexOf(dynBase) === -1) otherBases.unshift(dynBase);
+        }
+    } catch (_) {}
+
+    if (otherBases.length === 0) return [];
+    try {
+        var hit = await Promise.any(otherBases.map(async function(b) {
+            var r = await searchVegamoviesOnBase(b, query);
+            if (!r || !r.reachable) throw new Error('unreachable');
+            return r.results;
+        }));
+        return hit || [];
+    } catch (_) {
+        return [];
     }
-    return [];
 }
 
 async function resolveVgmlinks(vgmUrl, isMovie, seasonNum, episodeNum) {
@@ -625,12 +637,13 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
     var eNum = Number(episode) || 1;
     var epTag = !isMovie ? ('S' + pad(sNum) + 'E' + pad(eNum)) : '';
 
+    var preSubsPromise = queryVdrkSubtitles(tmdbId, isMovie, sNum, eNum);
     var meta = await resolveMetadata(tmdbId, mediaType, extraArgs);
     var searchTitle = meta.title.replace(/[^\w\s]/g, ' ').replace(/\s+/g, ' ').trim();
 
     var initParallel = await Promise.all([
         searchVegamovies(searchTitle),
-        queryVdrkSubtitles(tmdbId, isMovie, sNum, eNum)
+        preSubsPromise
     ]);
     var candidates = initParallel[0];
     var subtitleList = initParallel[1];
@@ -699,9 +712,11 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
                 var metaYv = parseInt(meta.year, 10);
                 var candYearM = candTitle.match(/\b(19\d\d|20\d\d)\b/g);
                 if (candYearM && candYearM.length > 0) {
-                    var expectedMaxY = (sNum === 1) ? metaYv + 2 : metaYv + sNum * 2 + 1;
-                    var hasMY = candYearM.some(function(yStr) { var y = parseInt(yStr, 10); return y >= metaYv - 1 && y <= expectedMaxY; });
-                    score += hasMY ? 40 : -80;
+                    // Vegamovies TV posts stamp dub/repack years (e.g. Breaking Bad 2023 (Season 1));
+                    // accept any year >= firstAirYear - 1, only penalize strictly pre-premiere years.
+                    var hasValidTvYear = candYearM.some(function(yStr) { return parseInt(yStr, 10) >= metaYv - 1; });
+                    var hasOrigYear = candYearM.some(function(yStr) { return Math.abs(parseInt(yStr, 10) - metaYv) <= 1; });
+                    score += hasOrigYear ? 40 : (hasValidTvYear ? 15 : -80);
                 }
             }
         }
@@ -828,10 +843,14 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
             var stLabel = isHls ? 'HLS' : (isDASH ? 'DASH' : (isMkv ? 'Direct MKV' : 'Direct MP4'));
             var descParts = [stLabel, item.quality, audioInfo.badge].concat(tech.tags);
 
+            var matchRawTitle = isMovie
+                ? (meta.title + ' (' + meta.year + ') ' + (item.pageTitle || selected.title))
+                : (meta.title + ' ' + epTag + ' ' + (item.pageTitle || selected.title));
+
             finalStreams.push({
                 name: 'Vegamovies | ' + item.serverName + ' › ' + item.displayName + ' • ' + audioInfo.badge + ' (' + item.quality + ')' + techSuffix,
                 title: finalTitle,
-                rawTitle: item.pageTitle || selected.title,
+                rawTitle: matchRawTitle.trim(),
                 description: descParts.join(' • '),
                 url: item.url,
                 quality: item.quality,

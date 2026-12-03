@@ -53,17 +53,65 @@ var LANGUAGE_MAP = {
     'por': { name: 'Portuguese', tag: 'POR', code: 'pt' },
     'ar': { name: 'Arabic', tag: 'ARA', code: 'ar' },
     'ara': { name: 'Arabic', tag: 'ARA', code: 'ar' },
+    'bn': { name: 'Bengali', tag: 'BEN', code: 'bn' },
+    'ben': { name: 'Bengali', tag: 'BEN', code: 'bn' },
+    'bengali': { name: 'Bengali', tag: 'BEN', code: 'bn' },
+    'kn': { name: 'Kannada', tag: 'KAN', code: 'kn' },
+    'kan': { name: 'Kannada', tag: 'KAN', code: 'kn' },
+    'kannada': { name: 'Kannada', tag: 'KAN', code: 'kn' },
+    'ml': { name: 'Malayalam', tag: 'MAL', code: 'ml' },
+    'mal': { name: 'Malayalam', tag: 'MAL', code: 'ml' },
+    'malayalam': { name: 'Malayalam', tag: 'MAL', code: 'ml' },
+    'mr': { name: 'Marathi', tag: 'MAR', code: 'mr' },
+    'mar': { name: 'Marathi', tag: 'MAR', code: 'mr' },
+    'marathi': { name: 'Marathi', tag: 'MAR', code: 'mr' },
+    'pa': { name: 'Punjabi', tag: 'PAN', code: 'pa' },
+    'pan': { name: 'Punjabi', tag: 'PAN', code: 'pa' },
+    'punjabi': { name: 'Punjabi', tag: 'PAN', code: 'pa' },
+    'ku': { name: 'Kurdish', tag: 'KUR', code: 'ku' },
+    'kur': { name: 'Kurdish', tag: 'KUR', code: 'ku' },
+    'kurdish': { name: 'Kurdish', tag: 'KUR', code: 'ku' },
+    'id': { name: 'Indonesian', tag: 'IND', code: 'id' },
+    'indonesian': { name: 'Indonesian', tag: 'IND', code: 'id' },
+    'tr': { name: 'Turkish', tag: 'TUR', code: 'tr' },
+    'turkish': { name: 'Turkish', tag: 'TUR', code: 'tr' },
+    'vi': { name: 'Vietnamese', tag: 'VIE', code: 'vi' },
+    'vietnamese': { name: 'Vietnamese', tag: 'VIE', code: 'vi' },
+    'th': { name: 'Thai', tag: 'THA', code: 'th' },
+    'thai': { name: 'Thai', tag: 'THA', code: 'th' },
+    'pl': { name: 'Polish', tag: 'POL', code: 'pl' },
+    'polish': { name: 'Polish', tag: 'POL', code: 'pl' },
+    'fa': { name: 'Persian', tag: 'PER', code: 'fa' },
+    'persian': { name: 'Persian', tag: 'PER', code: 'fa' },
+    'nl': { name: 'Dutch', tag: 'DUT', code: 'nl' },
+    'dutch': { name: 'Dutch', tag: 'DUT', code: 'nl' },
+    'sv': { name: 'Swedish', tag: 'SWE', code: 'sv' },
+    'swedish': { name: 'Swedish', tag: 'SWE', code: 'sv' },
+    'uk': { name: 'Ukrainian', tag: 'UKR', code: 'uk' },
+    'ukrainian': { name: 'Ukrainian', tag: 'UKR', code: 'uk' },
+    'ro': { name: 'Romanian', tag: 'RON', code: 'ro' },
+    'romanian': { name: 'Romanian', tag: 'RON', code: 'ro' },
     'multi': { name: 'Multi', tag: 'MULTI', code: 'multi' }
 };
 
 function getLanguageInfo(code) {
     if (!code) return { name: 'English', tag: 'ENG', code: 'en' };
     var lower = String(code).toLowerCase().trim();
+    if (lower === 'original' || lower.indexOf('original') >= 0 || lower === 'und') {
+        return { name: 'English', tag: 'ENG', code: 'en' };
+    }
     if (LANGUAGE_MAP[lower]) return LANGUAGE_MAP[lower];
     for (var k in LANGUAGE_MAP) {
         if (LANGUAGE_MAP[k].name.toLowerCase() === lower) {
             return LANGUAGE_MAP[k];
         }
+    }
+    var baseWord = lower.split(/[\s\-_()\/]+/)[0];
+    if (LANGUAGE_MAP[baseWord]) return LANGUAGE_MAP[baseWord];
+    for (var k2 in LANGUAGE_MAP) {
+        if (k2.length >= 4 && lower.indexOf(k2) >= 0) return LANGUAGE_MAP[k2];
+        var nm = LANGUAGE_MAP[k2].name.toLowerCase();
+        if (nm.length >= 4 && lower.indexOf(nm) >= 0) return LANGUAGE_MAP[k2];
     }
     return {
         name: lower.charAt(0).toUpperCase() + lower.slice(1),
@@ -482,12 +530,13 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
     if (!tmdbId) return [];
 
     try {
+        var preSubsPromise = queryVdrkSubtitles(tmdbId, mediaType, season, episode);
         var meta = await resolveMetadata(tmdbId, mediaType, extraArgs);
 
         var queryResults = await Promise.allSettled([
-            queryVidbolt(tmdbId, mediaType, season, episode, meta, 2600),
-            queryPunkflix(tmdbId, mediaType, season, episode, meta, 2600),
-            queryVdrkSubtitles(tmdbId, mediaType, season, episode)
+            queryVidbolt(tmdbId, mediaType, season, episode, meta, 2800),
+            Promise.resolve({ streams: [], subtitles: [] }),
+            preSubsPromise
         ]);
 
         var allStreams = [];

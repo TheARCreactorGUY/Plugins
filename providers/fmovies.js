@@ -13,7 +13,7 @@
    ========================================================================= */
 var BASE_URL = 'https://ww7-fmovies.com';
 var VIDNEST_ORIGIN = 'https://vidnest.fun';
-var VIDNEST_API_BASE = 'https://new.vidnest.fun';
+var VIDNEST_API_BASE = 'https://promox.vidnest.fun';
 var VIDROCK_ORIGIN = 'https://vidrock.net';
 var VIDROCK_API_BASE = 'https://vidrock.net/api';
 var SUB_VDRK_URL = 'https://sub.vdrk.site/v2';
@@ -75,13 +75,43 @@ var LANGUAGE_MAP = {
     'ar': { name: 'Arabic', tag: 'ARA', code: 'ar' },
     'ara': { name: 'Arabic', tag: 'ARA', code: 'ar' },
     'arabic': { name: 'Arabic', tag: 'ARA', code: 'ar' },
+    'kn': { name: 'Kannada', tag: 'KAN', code: 'kn' },
+    'kan': { name: 'Kannada', tag: 'KAN', code: 'kn' },
+    'kannada': { name: 'Kannada', tag: 'KAN', code: 'kn' },
+    'ml': { name: 'Malayalam', tag: 'MAL', code: 'ml' },
+    'mal': { name: 'Malayalam', tag: 'MAL', code: 'ml' },
+    'malayalam': { name: 'Malayalam', tag: 'MAL', code: 'ml' },
+    'bn': { name: 'Bengali', tag: 'BEN', code: 'bn' },
+    'ben': { name: 'Bengali', tag: 'BEN', code: 'bn' },
+    'bengali': { name: 'Bengali', tag: 'BEN', code: 'bn' },
+    'mr': { name: 'Marathi', tag: 'MAR', code: 'mr' },
+    'mar': { name: 'Marathi', tag: 'MAR', code: 'mr' },
+    'marathi': { name: 'Marathi', tag: 'MAR', code: 'mr' },
+    'id': { name: 'Indonesian', tag: 'IND', code: 'id' },
+    'ind': { name: 'Indonesian', tag: 'IND', code: 'id' },
+    'indonesian': { name: 'Indonesian', tag: 'IND', code: 'id' },
+    'tr': { name: 'Turkish', tag: 'TUR', code: 'tr' },
+    'tur': { name: 'Turkish', tag: 'TUR', code: 'tr' },
+    'turkish': { name: 'Turkish', tag: 'TUR', code: 'tr' },
+    'vi': { name: 'Vietnamese', tag: 'VIE', code: 'vi' },
+    'vie': { name: 'Vietnamese', tag: 'VIE', code: 'vi' },
+    'vietnamese': { name: 'Vietnamese', tag: 'VIE', code: 'vi' },
+    'th': { name: 'Thai', tag: 'THA', code: 'th' },
+    'tha': { name: 'Thai', tag: 'THA', code: 'th' },
+    'thai': { name: 'Thai', tag: 'THA', code: 'th' },
+    'pl': { name: 'Polish', tag: 'POL', code: 'pl' },
+    'pol': { name: 'Polish', tag: 'POL', code: 'pl' },
+    'polish': { name: 'Polish', tag: 'POL', code: 'pl' },
+    'fa': { name: 'Persian', tag: 'PER', code: 'fa' },
+    'per': { name: 'Persian', tag: 'PER', code: 'fa' },
+    'persian': { name: 'Persian', tag: 'PER', code: 'fa' },
     'multi': { name: 'Multi', tag: 'MULTI', code: 'multi' }
 };
 
 function getLanguageInfo(code, fallbackCode) {
     var raw = String(code || '').trim();
     var lower = raw.toLowerCase();
-    if (!lower || lower === 'original') {
+    if (!lower || lower === 'original' || lower.indexOf('original') >= 0 || lower === 'unknown' || lower === 'und') {
         lower = String(fallbackCode || 'en').toLowerCase().trim();
     }
     if (LANGUAGE_MAP[lower]) return LANGUAGE_MAP[lower];
@@ -336,6 +366,11 @@ async function queryVidnest(tmdbId, mediaType, season, episode, meta) {
         { id: 'yflix', label: 'YFlix' },
         { id: 'rogflix', label: 'Rogflix' },
         { id: 'vidzee', label: 'Vidzee' },
+        { id: 'ophim', label: 'Lamda' },
+        { id: 'rpmvid', label: 'Prime' },
+        { id: 'nextgencloudfabric', label: 'Zeta' },
+        { id: 'klikxxi', label: 'Ophim' },
+        { id: 'vidlink', label: 'Hexa' },
         { id: 'allmovies', label: 'AllMovies' }
     ];
     var titlePrefix = buildTitlePrefix(mediaType, meta, season, episode);
@@ -347,7 +382,7 @@ async function queryVidnest(tmdbId, mediaType, season, episode, meta) {
         try {
             var nonce = generateNonceBase64Url();
             var url = VIDNEST_API_BASE + '/' + srv.id + pathTail + '?_n=' + encodeURIComponent(nonce);
-            var res = await fetchWithTimeout(url, { headers: apiHeaders }, 2400);
+            var res = await fetchWithTimeout(url, { headers: apiHeaders }, 3500);
             if (!res.ok) return;
             var body = await res.json();
             if (!body || !body.d || !body.n) return;
@@ -453,7 +488,7 @@ async function queryVidrock(tmdbId, mediaType, season, episode, meta) {
             ? (VIDROCK_API_BASE + '/movie/' + encodeURIComponent(tmdbId))
             : (VIDROCK_API_BASE + '/tv/' + encodeURIComponent(tmdbId) + '/' + (season || 1) + '/' + (episode || 1));
 
-        var res = await fetchWithTimeout(url, { headers: reqHeaders }, 2400);
+        var res = await fetchWithTimeout(url, { headers: reqHeaders }, 3500);
         if (!res.ok) return streams;
         var map = await res.json();
         if (!map || typeof map !== 'object') return streams;
@@ -545,7 +580,7 @@ async function filterPlayableStreams(candidates) {
         try {
             var hdrs = Object.assign({}, st.headers || {});
             if (st.format === 'mp4' || st.format === 'mkv') hdrs['Range'] = 'bytes=0-1023';
-            var res = await fetchWithTimeout(st.url, { headers: hdrs }, 1400);
+            var res = await fetchWithTimeout(st.url, { headers: hdrs }, 2800);
             if (!(res.status === 200 || res.status === 206)) return null;
 
             var ct = (res.headers.get('content-type') || '').toLowerCase();
@@ -598,12 +633,13 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
     if (!tmdbId) return [];
 
     try {
+        var preSubsPromise = queryVdrkSubtitles(tmdbId, mediaType, season, episode);
         var meta = await resolveMetadata(tmdbId, mediaType, extraArgs);
 
         var results = await Promise.allSettled([
             queryVidnest(tmdbId, mediaType, season, episode, meta),
             queryVidrock(tmdbId, mediaType, season, episode, meta),
-            queryVdrkSubtitles(tmdbId, mediaType, season, episode)
+            preSubsPromise
         ]);
 
         var rawStreams = [];

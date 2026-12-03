@@ -72,13 +72,53 @@ var LANGUAGE_MAP = {
     'ar': { name: 'Arabic', tag: 'ARA', code: 'ar' },
     'ara': { name: 'Arabic', tag: 'ARA', code: 'ar' },
     'arabic': { name: 'Arabic', tag: 'ARA', code: 'ar' },
+    'bn': { name: 'Bengali', tag: 'BEN', code: 'bn' },
+    'ben': { name: 'Bengali', tag: 'BEN', code: 'bn' },
+    'bengali': { name: 'Bengali', tag: 'BEN', code: 'bn' },
+    'mr': { name: 'Marathi', tag: 'MAR', code: 'mr' },
+    'mar': { name: 'Marathi', tag: 'MAR', code: 'mr' },
+    'marathi': { name: 'Marathi', tag: 'MAR', code: 'mr' },
+    'pa': { name: 'Punjabi', tag: 'PAN', code: 'pa' },
+    'pan': { name: 'Punjabi', tag: 'PAN', code: 'pa' },
+    'punjabi': { name: 'Punjabi', tag: 'PAN', code: 'pa' },
+    'ku': { name: 'Kurdish', tag: 'KUR', code: 'ku' },
+    'kur': { name: 'Kurdish', tag: 'KUR', code: 'ku' },
+    'kurdish': { name: 'Kurdish', tag: 'KUR', code: 'ku' },
+    'id': { name: 'Indonesian', tag: 'IND', code: 'id' },
+    'indonesian': { name: 'Indonesian', tag: 'IND', code: 'id' },
+    'tr': { name: 'Turkish', tag: 'TUR', code: 'tr' },
+    'turkish': { name: 'Turkish', tag: 'TUR', code: 'tr' },
+    'vi': { name: 'Vietnamese', tag: 'VIE', code: 'vi' },
+    'vietnamese': { name: 'Vietnamese', tag: 'VIE', code: 'vi' },
+    'th': { name: 'Thai', tag: 'THA', code: 'th' },
+    'thai': { name: 'Thai', tag: 'THA', code: 'th' },
+    'pl': { name: 'Polish', tag: 'POL', code: 'pl' },
+    'polish': { name: 'Polish', tag: 'POL', code: 'pl' },
+    'fa': { name: 'Persian', tag: 'PER', code: 'fa' },
+    'persian': { name: 'Persian', tag: 'PER', code: 'fa' },
+    'nl': { name: 'Dutch', tag: 'DUT', code: 'nl' },
+    'dutch': { name: 'Dutch', tag: 'DUT', code: 'nl' },
+    'sv': { name: 'Swedish', tag: 'SWE', code: 'sv' },
+    'swedish': { name: 'Swedish', tag: 'SWE', code: 'sv' },
+    'uk': { name: 'Ukrainian', tag: 'UKR', code: 'uk' },
+    'ukrainian': { name: 'Ukrainian', tag: 'UKR', code: 'uk' },
+    'ro': { name: 'Romanian', tag: 'RON', code: 'ro' },
+    'romanian': { name: 'Romanian', tag: 'RON', code: 'ro' },
     'multi': { name: 'Multi', tag: 'MULTI', code: 'multi' }
 };
 
 function getLanguageInfo(code) {
     if (!code) return { name: 'English', tag: 'ENG', code: 'en' };
     var lower = String(code).toLowerCase().trim();
+    if (lower === 'original' || lower.indexOf('original') >= 0 || lower === 'und') {
+        return { name: 'English', tag: 'ENG', code: 'en' };
+    }
     if (LANGUAGE_MAP[lower]) return LANGUAGE_MAP[lower];
+    var baseWord = lower.split(/[\s\-_()\/]+/)[0];
+    if (LANGUAGE_MAP[baseWord]) return LANGUAGE_MAP[baseWord];
+    for (var k in LANGUAGE_MAP) {
+        if (k.length >= 4 && lower.indexOf(k) >= 0) return LANGUAGE_MAP[k];
+    }
     var clean = lower.charAt(0).toUpperCase() + lower.slice(1);
     return {
         name: clean,
@@ -95,29 +135,34 @@ function resolveRowLanguage(languages, fileText, fallbackLang) {
         list = languages.split(/[,+/|]+/).map(function(x) { return x.trim(); }).filter(Boolean);
     }
     if (list.length > 1) {
-        var mapped = list.map(function(l) { return getLanguageInfo(l); });
-        var tags = mapped.map(function(m) { return m.tag; });
-        var names = mapped.map(function(m) { return m.name; });
+        var tags = [];
+        var names = [];
+        for (var i = 0; i < list.length; i++) {
+            var m = getLanguageInfo(list[i]);
+            if (tags.indexOf(m.tag) === -1) tags.push(m.tag);
+            if (names.indexOf(m.name) === -1) names.push(m.name);
+        }
         return {
             isMulti: true,
             name: names.join(' + '),
-            tag: tags.join(' + '),
-            code: mapped[0].code
+            tag: 'MULTI',
+            code: 'multi',
+            badge: '[MULTI] [' + tags.join(' · ') + ']'
         };
     }
     if (list.length === 1) {
         var info = getLanguageInfo(list[0]);
-        return { isMulti: info.code === 'multi', name: info.name, tag: info.tag, code: info.code };
+        return { isMulti: info.code === 'multi', name: info.name, tag: info.tag, code: info.code, badge: '[' + info.tag + ']' };
     }
     var txt = String(fileText || '').toLowerCase();
     if (/\bmulti\b|\bdual[- ]audio\b/i.test(txt)) {
-        return { isMulti: true, name: 'Multi Audio', tag: 'MULTI', code: 'multi' };
+        return { isMulti: true, name: 'Multi Audio', tag: 'MULTI', code: 'multi', badge: '[MULTI]' };
     }
     if (/\bhindi\b/i.test(txt)) {
-        return { isMulti: false, name: 'Hindi', tag: 'HIN', code: 'hi' };
+        return { isMulti: false, name: 'Hindi', tag: 'HIN', code: 'hi', badge: '[HIN]' };
     }
     var fb = getLanguageInfo(fallbackLang || 'en');
-    return { isMulti: false, name: fb.name, tag: fb.tag, code: fb.code };
+    return { isMulti: false, name: fb.name, tag: fb.tag, code: fb.code, badge: '[' + fb.tag + ']' };
 }
 
 function normalizeQualityLabel(raw) {
@@ -245,6 +290,23 @@ function buildTitlePrefix(mediaType, meta, season, episode) {
     return meta.title + (meta.year ? ' (' + meta.year + ')' : '');
 }
 
+async function analyzeCloudStreamHealth(streamUrl) {
+    if (!streamUrl || typeof streamUrl !== 'string' || !/^https?:\/\//i.test(streamUrl)) return false;
+    try {
+        var res = await fetchWithTimeout(streamUrl, {
+            method: 'GET',
+            headers: { 'User-Agent': USER_AGENT, 'Range': 'bytes=0-63' },
+            redirect: 'follow'
+        }, 2800);
+        if (res.status < 200 || res.status >= 400) return false;
+        var ct = (res.headers && (res.headers.get('content-type') || res.headers.get('Content-Type'))) || '';
+        if (ct.toLowerCase().indexOf('text/') >= 0 || ct.toLowerCase().indexOf('application/json') >= 0) return false;
+        return true;
+    } catch (_) {
+        return false;
+    }
+}
+
 async function query7MoviesDownloads(tmdbId, mediaType, season, episode, meta) {
     var streams = [];
     try {
@@ -252,7 +314,7 @@ async function query7MoviesDownloads(tmdbId, mediaType, season, episode, meta) {
             ? (DOWNLOADS_API + '?type=movie&id=' + encodeURIComponent(tmdbId))
             : (DOWNLOADS_API + '?type=tv&id=' + encodeURIComponent(tmdbId) + '&season=' + (season || 1) + '&episode=' + (episode || 1));
 
-        var res = await fetchWithTimeout(qUrl, { headers: DEFAULT_HEADERS }, 2500);
+        var res = await fetchWithTimeout(qUrl, { headers: DEFAULT_HEADERS }, 3500);
         if (!res.ok) return streams;
         var data = await res.json();
         var rows = Array.isArray(data && data.rows) ? data.rows : [];
@@ -264,14 +326,13 @@ async function query7MoviesDownloads(tmdbId, mediaType, season, episode, meta) {
         });
         var candidateRows = nonCamRows.length > 0 ? nonCamRows : rows.filter(function(r) { return r && r.token; });
 
-        // Rank distinct quality tiers cleanly so resolution completes well under 3.5s
         var tierMap = new Map();
         for (var i = 0; i < candidateRows.length; i++) {
             var row = candidateRows[i];
             var qLabel = normalizeQualityLabel(row.quality || row.file);
             var tech = extractMediaTags(row.file, row.tags);
             var langResolved = resolveRowLanguage(row.languages, row.file, meta.originalLanguage);
-            var tierKey = qLabel + '|' + (langResolved.isMulti ? 'multi' : langResolved.code);
+            var tierKey = qLabel + '|' + (langResolved.isMulti ? 'multi' : langResolved.code) + '|' + (tech.sourceType || '') + '|' + (tech.codec || '');
 
             var score = qualityScore(qLabel) * 10 + tech.tags.length * 15 + (tech.sourceType === 'REMUX' ? 20 : (tech.sourceType === 'BluRay' ? 12 : 5));
             var existing = tierMap.get(tierKey);
@@ -282,7 +343,7 @@ async function query7MoviesDownloads(tmdbId, mediaType, season, episode, meta) {
 
         var selected = Array.from(tierMap.values()).sort(function(a, b) {
             return b.score - a.score;
-        }).slice(0, 4);
+        }).slice(0, 6);
 
         var titlePrefix = buildTitlePrefix(mediaType, meta, season, episode);
         var resolvePromises = selected.map(async function(item) {
@@ -290,7 +351,7 @@ async function query7MoviesDownloads(tmdbId, mediaType, season, episode, meta) {
                 var fileRes = await fetchWithTimeout(BASE_URL + '/api/downloads/file?t=' + encodeURIComponent(item.row.token), {
                     headers: DEFAULT_HEADERS,
                     redirect: 'manual'
-                }, 2400);
+                }, 5500);
 
                 var directUrl = null;
                 if (fileRes.status === 301 || fileRes.status === 302 || fileRes.status === 307 || fileRes.status === 308) {
@@ -303,6 +364,7 @@ async function query7MoviesDownloads(tmdbId, mediaType, season, episode, meta) {
                     }
                 }
                 if (!directUrl || typeof directUrl !== 'string' || directUrl.indexOf('http') !== 0) return null;
+                if (!(await analyzeCloudStreamHealth(directUrl))) return null;
 
                 var fileStr = String(item.row.file || '');
                 var isMkv = /\.mkv(?:\?|$)/i.test(fileStr) || /\.mkv(?:\?|$)/i.test(directUrl);
@@ -311,11 +373,15 @@ async function query7MoviesDownloads(tmdbId, mediaType, season, episode, meta) {
                 var subSrv = item.row.source ? String(item.row.source) : 'Google CDN';
                 var techSuffix = item.tech.tags.length > 0 ? (' [' + item.tech.tags.join(' · ') + ']') : '';
                 var sizeStr = item.row.size ? String(item.row.size) : '';
+                var langBadge = item.lang.badge || ('[' + item.lang.tag + ']');
+                var matchRawTitle = (mediaType !== 'movie')
+                    ? (fileStr && /s\d{1,2}e\d{1,2}/i.test(fileStr) ? fileStr : (titlePrefix + ' ' + fileStr))
+                    : (fileStr && meta.year && fileStr.indexOf(meta.year) >= 0 ? fileStr : (titlePrefix + ' ' + fileStr));
 
                 return {
-                    name: '7Movies | Cloud › ' + subSrv + ' • ' + item.lang.name + ' [' + item.lang.tag + '] (' + item.qLabel + ')' + techSuffix,
-                    title: titlePrefix + ' [' + item.lang.tag + '] - 7Movies Cloud (' + subSrv + ') [' + item.qLabel + ']' + techSuffix + (sizeStr ? ' (' + sizeStr + ')' : ''),
-                    rawTitle: fileStr || (titlePrefix + ' ' + item.qLabel),
+                    name: '7Movies | Cloud › ' + subSrv + ' • ' + item.lang.name + ' ' + langBadge + ' (' + item.qLabel + ')' + techSuffix,
+                    title: titlePrefix + ' ' + langBadge + ' - 7Movies Cloud (' + subSrv + ') [' + item.qLabel + ']' + techSuffix + (sizeStr ? ' (' + sizeStr + ')' : ''),
+                    rawTitle: matchRawTitle.trim() || (titlePrefix + ' ' + item.qLabel),
                     description: [streamTypeLabel, item.qLabel, sizeStr, item.lang.name].concat(item.tech.tags).filter(Boolean).join(' • '),
                     url: directUrl,
                     quality: item.qLabel,
@@ -333,14 +399,13 @@ async function query7MoviesDownloads(tmdbId, mediaType, season, episode, meta) {
                         isMulti: item.lang.isMulti,
                         primary: item.lang.name,
                         tag: item.lang.tag,
-                        badge: '[' + item.lang.tag + ']'
+                        badge: langBadge
                     },
                     hdrType: item.tech.hdrType,
                     codec: item.tech.codec,
                     audioFormat: item.tech.audioFormat,
                     sourceType: item.tech.sourceType,
                     tags: item.tech.tags,
-                    // Direct Google CDN links fail with Referer/Origin headers on some nodes
                     headers: { 'User-Agent': USER_AGENT }
                 };
             } catch (err) {
@@ -569,13 +634,14 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
     if (!tmdbId) return [];
 
     try {
+        var preSubsPromise = queryVdrkSubtitles(tmdbId, mediaType, season, episode);
         var meta = await resolveMetadata(tmdbId, mediaType, extraArgs);
 
         var results = await Promise.allSettled([
             query7MoviesDownloads(tmdbId, mediaType, season, episode, meta),
             queryVidbolt(tmdbId, mediaType, season, episode, meta),
-            queryPunkflix(tmdbId, mediaType, season, episode, meta),
-            queryVdrkSubtitles(tmdbId, mediaType, season, episode)
+            Promise.resolve({ streams: [], subtitles: [] }),
+            preSubsPromise
         ]);
 
         var allStreams = [];

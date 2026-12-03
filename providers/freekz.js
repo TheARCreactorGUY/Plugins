@@ -237,10 +237,31 @@ async function searchNativeSubjects(query) {
     return [];
 }
 
+function stripFreekzTags(t) {
+    return String(t || '')
+        .replace(/\[[^\]]*\]/g, ' ')
+        .replace(/\([^\)]*\)/g, ' ')
+        .replace(/\b(?:s\d{1,2}(?:-s?\d{1,2})?|season\s*\d+(?:\s*-\s*\d+)?|hindi|dub|dubbed|tamil|telugu|malayalam|kannada|english|multi|dual)\b/gi, ' ');
+}
+
+function extractSequelToken(cleaned) {
+    var m = String(cleaned || '').match(/\b(2|3|4|5|6|ii|iii|iv|v|part\s*\d+|part\s*(?:one|two|three|four|five)|chapter\s*\d+)\b/i);
+    if (!m) return null;
+    var tok = m[0].toLowerCase().replace(/\s+/g, '');
+    if (tok === 'two' || tok === 'ii' || tok === 'parttwo' || tok === 'part2') return '2';
+    if (tok === 'three' || tok === 'iii' || tok === 'partthree' || tok === 'part3') return '3';
+    if (tok === 'four' || tok === 'iv' || tok === 'partfour' || tok === 'part4') return '4';
+    if (tok === 'five' || tok === 'v' || tok === 'partfive' || tok === 'part5') return '5';
+    if (tok === 'one' || tok === 'partone' || tok === 'part1') return '1';
+    return tok.replace(/^part|^chapter/, '');
+}
+
 function selectNativeCandidates(items, targetTitle, targetYear, isTv, season) {
     if (!items || items.length === 0) return [];
     var cleanTarget = cleanTitle(targetTitle);
     var targetWords = cleanTarget.split(' ').filter(function(w) { return w.length > 1; });
+    var targetSeq = extractSequelToken(cleanTarget);
+    var metaY = targetYear ? parseInt(String(targetYear), 10) : 0;
 
     var scoredOriginal = [];
     var scoredDubbed = [];
@@ -248,6 +269,7 @@ function selectNativeCandidates(items, targetTitle, targetYear, isTv, season) {
     for (var i = 0; i < items.length; i++) {
         var item = items[i];
         if (!item || !item.subjectId) continue;
+        var strippedItemClean = cleanTitle(stripFreekzTags(item.title));
         var itemClean = cleanTitle(item.title);
         var itemType = Number(item.subjectType);
         var score = 0;
@@ -258,33 +280,54 @@ function selectNativeCandidates(items, targetTitle, targetYear, isTv, season) {
             else if (itemType === 6) score -= 800;
 
             if (season) {
-                var sRegex = new RegExp('\\b(s0*' + season + '|season\\s*0*' + season + ')\\b', 'i');
-                if (sRegex.test(item.title)) score += 300;
-                else if (/\bs\d+\b/i.test(item.title)) score -= 300;
+                var sNum = Number(season);
+                var rangeMatch = item.title.match(/\bs0*(\d+)\s*-\s*s?0*(\d+)\b/i) ||
+                                 item.title.match(/\bseason\s*0*(\d+)\s*(?:-|to)\s*0*(\d+)\b/i);
+                var sRegex = new RegExp('\\b(s0*' + sNum + '|season\\s*0*' + sNum + ')\\b', 'i');
+                if (rangeMatch) {
+                    var rs = Number(rangeMatch[1]);
+                    var re = Number(rangeMatch[2]);
+                    score += (sNum >= rs && sNum <= re) ? 320 : -500;
+                } else if (sRegex.test(item.title)) {
+                    score += 350;
+                } else if (/\bs\d+\b/i.test(item.title)) {
+                    score -= 400;
+                }
             }
         } else {
             if (itemType === 1) score += 400;
             else if (itemType === 2) score -= 500;
             else if (itemType === 6) score -= 800;
 
-            if (targetYear && item.releaseDate && item.releaseDate.indexOf(targetYear) === 0) {
-                score += 200;
+            if (metaY && item.releaseDate) {
+                var itemY = parseInt(String(item.releaseDate).substring(0, 4), 10);
+                if (!isNaN(itemY)) {
+                    var yDiff = Math.abs(itemY - metaY);
+                    if (yDiff <= 1) score += 250;
+                    else score -= 650;
+                }
             }
         }
 
-        if (itemClean === cleanTarget) {
-            score += 500;
-        } else if (itemClean.indexOf(cleanTarget) === 0) {
-            score += 300;
+        var candSeq = extractSequelToken(strippedItemClean);
+        if (targetSeq && candSeq && targetSeq !== candSeq) score -= 700;
+        else if (targetSeq && !candSeq && targetSeq !== '1') score -= 650;
+        else if (!targetSeq && candSeq && candSeq !== '1') score -= 650;
+
+        var titleCmp = strippedItemClean || itemClean;
+        if (titleCmp === cleanTarget) {
+            score += 550;
+        } else if (titleCmp.indexOf(cleanTarget) === 0) {
+            score += 320;
         } else {
             var matched = 0;
             for (var w = 0; w < targetWords.length; w++) {
-                if (itemClean.indexOf(targetWords[w]) >= 0) matched++;
+                if (titleCmp.indexOf(targetWords[w]) >= 0) matched++;
             }
-            if (targetWords.length > 0 && matched / targetWords.length >= 0.5) {
+            if (targetWords.length > 0 && matched / targetWords.length >= 0.6) {
                 score += matched * 60;
             } else {
-                score -= 200;
+                score -= 300;
             }
         }
 
@@ -292,7 +335,7 @@ function selectNativeCandidates(items, targetTitle, targetYear, isTv, season) {
         if (score <= 0) continue;
 
         var dubText = (item.title || '') + ' ' + (item.corner || '');
-        if (/hindi|dub|tamil|telugu|multi|dual/i.test(dubText)) {
+        if (/hindi|dub|tamil|telugu|malayalam|kannada|bengali|marathi|punjabi|multi|dual|latino|spanish|french|arabic|russian/i.test(dubText)) {
             scoredDubbed.push({ item: item, score: score });
         } else {
             scoredOriginal.push({ item: item, score: score });
@@ -306,15 +349,15 @@ function selectNativeCandidates(items, targetTitle, targetYear, isTv, season) {
     if (scoredOriginal.length > 0) selected.push(scoredOriginal[0].item);
     if (scoredDubbed.length > 0) {
         var dubCand = scoredDubbed[0].item;
-        var dubClean = cleanTitle(dubCand.title);
-        if (dubClean.indexOf(cleanTarget) === 0 || cleanTarget.indexOf(dubClean.split(' ')[0]) === 0 || selected.length === 0) {
+        var dubClean = cleanTitle(stripFreekzTags(dubCand.title));
+        if (dubClean === cleanTarget || dubClean.indexOf(cleanTarget) === 0 || selected.length === 0) {
             selected.push(dubCand);
         }
     }
     return selected;
 }
 
-async function fetchNativeStreams(candidate, isTv, season, episode, mediaTitle, releaseYear) {
+async function fetchNativeStreams(candidate, isTv, season, episode, mediaTitle, releaseYear, originalLanguage) {
     if (!candidate) return { streams: [], subtitles: [] };
     var token = await getNativeSessionToken();
     var se = isTv ? (season || 1) : 0;
@@ -344,19 +387,29 @@ async function fetchNativeStreams(candidate, isTv, season, episode, mediaTitle, 
     var seenUrls = {};
     var epTag = 'S' + (se < 10 ? '0' : '') + se + 'E' + (ep < 10 ? '0' : '') + ep;
 
-    var audioBadge = '[ENG]';
-    var audioCode = 'en';
-    var audioName = 'English';
-    var candMeta = (candidate.title || '') + ' ' + (candidate.corner || '');
-    if (/hindi|hin\b/i.test(candMeta)) {
-        audioBadge = '[HIN]';
-        audioCode = 'hi';
-        audioName = 'Hindi';
-    } else if (/multi|dual/i.test(candMeta)) {
-        audioBadge = '[MULTI]';
-        audioCode = 'multi';
-        audioName = 'Multi';
-    }
+    var candMeta = ((candidate.title || '') + ' ' + (candidate.corner || '')).toLowerCase();
+    var langInfo = getLangInfo(originalLanguage || (isTv ? 'en' : 'en'));
+    if (/\b(?:multi|dual)\b/i.test(candMeta)) langInfo = getLangInfo('multi');
+    else if (/\b(?:hindi|hin)\b/i.test(candMeta)) langInfo = getLangInfo('hi');
+    else if (/\b(?:tamil|tam)\b/i.test(candMeta)) langInfo = getLangInfo('ta');
+    else if (/\b(?:telugu|tel)\b/i.test(candMeta)) langInfo = getLangInfo('te');
+    else if (/\b(?:malayalam|mal)\b/i.test(candMeta)) langInfo = getLangInfo('ml');
+    else if (/\b(?:kannada|kan)\b/i.test(candMeta)) langInfo = getLangInfo('kn');
+    else if (/\b(?:bengali|ban|ben)\b/i.test(candMeta)) langInfo = getLangInfo('bn');
+    else if (/\b(?:marathi|mar)\b/i.test(candMeta)) langInfo = getLangInfo('mr');
+    else if (/\b(?:punjabi|pan)\b/i.test(candMeta)) langInfo = getLangInfo('pa');
+    else if (/\b(?:japanese|jpn|sub|eng sub)\b/i.test(candMeta)) langInfo = getLangInfo('ja');
+    else if (/\b(?:korean|kor)\b/i.test(candMeta)) langInfo = getLangInfo('ko');
+    else if (/\b(?:spanish|spa|latino)\b/i.test(candMeta)) langInfo = getLangInfo('es');
+    else if (/\b(?:french|fra)\b/i.test(candMeta)) langInfo = getLangInfo('fr');
+    else if (/\b(?:arabic|ara)\b/i.test(candMeta)) langInfo = getLangInfo('ar');
+    else if (/\b(?:russian|rus)\b/i.test(candMeta)) langInfo = getLangInfo('ru');
+    else if (/\b(?:tagalog|filipino)\b/i.test(candMeta)) langInfo = getLangInfo('tl');
+    else if (/\b(?:english|eng)\b/i.test(candMeta)) langInfo = getLangInfo('en');
+
+    var audioBadge = '[' + langInfo.tag + ']';
+    var audioCode = langInfo.code;
+    var audioName = langInfo.name;
 
     var playUrl = NATIVE_API_BASE + '/subject/play?subjectId=' + subjectId + '&se=' + se + '&ep=' + ep + (detailPath ? '&detailPath=' + encodeURIComponent(detailPath) : '');
     var dlUrl = NATIVE_API_BASE + '/subject/download?subjectId=' + subjectId + '&se=' + se + '&ep=' + ep + (detailPath ? '&detailPath=' + encodeURIComponent(detailPath) : '');
@@ -365,6 +418,10 @@ async function fetchNativeStreams(candidate, isTv, season, episode, mediaTitle, 
         fetchWithTimeout(playUrl, { headers: headers }, 3000),
         fetchWithTimeout(dlUrl, { headers: headers }, 3000)
     ]);
+
+    var matchRawBase = isTv
+        ? (mediaTitle + ' ' + epTag + (candidate.title ? ' ' + candidate.title : ''))
+        : (mediaTitle + ' (' + releaseYear + ')' + (candidate.title ? ' ' + candidate.title : ''));
 
     if (nativeCalls[0].status === 'fulfilled' && nativeCalls[0].value.ok) {
         try {
@@ -385,7 +442,7 @@ async function fetchNativeStreams(candidate, isTv, season, episode, mediaTitle, 
                     streams.push({
                         name: 'Freekz | StreamHub › Direct MP4 • ' + audioBadge + ' (' + qual + ')',
                         title: streamTitle,
-                        rawTitle: candidate.title || streamTitle,
+                        rawTitle: matchRawBase + ' ' + qual + ' ' + audioBadge,
                         description: ['Direct MP4', qual, sizeStr, audioName].join(' • '),
                         url: s.url,
                         quality: qual,
@@ -400,7 +457,7 @@ async function fetchNativeStreams(candidate, isTv, season, episode, mediaTitle, 
                         server: 'StreamHub',
                         subServer: 'Direct MP4',
                         language: audioCode,
-                        audio: { isMulti: audioCode === 'multi', primary: audioName, tag: audioBadge.replace(/[\[\]]/g, ''), badge: audioBadge },
+                        audio: { isMulti: audioCode === 'multi', primary: audioName, tag: langInfo.tag, badge: audioBadge },
                         headers: streamHeaders,
                         subtitles: []
                     });
@@ -428,7 +485,7 @@ async function fetchNativeStreams(candidate, isTv, season, episode, mediaTitle, 
                     streams.push({
                         name: 'Freekz | Fast-DL › Direct MP4 • ' + audioBadge + ' (' + dQual + ')',
                         title: dTitle,
-                        rawTitle: candidate.title || dTitle,
+                        rawTitle: matchRawBase + ' ' + dQual + ' ' + audioBadge,
                         description: ['Direct MP4', dQual, dSize, audioName].join(' • '),
                         url: d.url,
                         quality: dQual,
@@ -443,7 +500,7 @@ async function fetchNativeStreams(candidate, isTv, season, episode, mediaTitle, 
                         server: 'Fast-DL',
                         subServer: 'Direct MP4',
                         language: audioCode,
-                        audio: { isMulti: audioCode === 'multi', primary: audioName, tag: audioBadge.replace(/[\[\]]/g, ''), badge: audioBadge },
+                        audio: { isMulti: audioCode === 'multi', primary: audioName, tag: langInfo.tag, badge: audioBadge },
                         headers: streamHeaders,
                         subtitles: []
                     });
@@ -454,7 +511,11 @@ async function fetchNativeStreams(candidate, isTv, season, episode, mediaTitle, 
                 for (var cIdx = 0; cIdx < dData.data.captions.length; cIdx++) {
                     var c = dData.data.captions[cIdx];
                     if (c && c.url) {
-                        var cLabel = (c.language || 'English').trim();
+                        var capLang = c.lan ? getLangInfo(c.lan).name : (c.language || c.lanName || 'English');
+                        if (c.lan && !LANGUAGE_MAP[String(c.lan).toLowerCase().trim()] && c.lanName) {
+                            capLang = c.lanName;
+                        }
+                        var cLabel = String(capLang || 'English').trim();
                         subtitles.push({
                             url: c.url,
                             language: cLabel,
@@ -485,8 +546,22 @@ var LANGUAGE_MAP = {
     'ta': { name: 'Tamil', tag: 'TAM' }, 'tam': { name: 'Tamil', tag: 'TAM' },
     'te': { name: 'Telugu', tag: 'TEL' }, 'tel': { name: 'Telugu', tag: 'TEL' },
     'ar': { name: 'Arabic', tag: 'ARA' }, 'zh': { name: 'Chinese', tag: 'CHI' },
+    'zh-cn': { name: 'Chinese', tag: 'CHI' }, 'zh-tw': { name: 'Chinese', tag: 'CHI' },
+    'bn': { name: 'Bengali', tag: 'BEN' }, 'ben': { name: 'Bengali', tag: 'BEN' },
+    'ml': { name: 'Malayalam', tag: 'MAL' }, 'mal': { name: 'Malayalam', tag: 'MAL' },
+    'kn': { name: 'Kannada', tag: 'KAN' }, 'kan': { name: 'Kannada', tag: 'KAN' },
+    'mr': { name: 'Marathi', tag: 'MAR' }, 'mar': { name: 'Marathi', tag: 'MAR' },
+    'pa': { name: 'Punjabi', tag: 'PAN' }, 'pan': { name: 'Punjabi', tag: 'PAN' },
+    'ur': { name: 'Urdu', tag: 'URD' }, 'id': { name: 'Indonesian', tag: 'IND' },
+    'ms': { name: 'Malay', tag: 'MSA' }, 'tr': { name: 'Turkish', tag: 'TUR' },
+    'vi': { name: 'Vietnamese', tag: 'VIE' }, 'th': { name: 'Thai', tag: 'THA' },
+    'pl': { name: 'Polish', tag: 'POL' }, 'fa': { name: 'Persian', tag: 'PER' },
+    'nl': { name: 'Dutch', tag: 'DUT' }, 'sv': { name: 'Swedish', tag: 'SWE' },
+    'uk': { name: 'Ukrainian', tag: 'UKR' }, 'ro': { name: 'Romanian', tag: 'RON' },
+    'multi': { name: 'Multi', tag: 'MULTI' },
     'tl': { name: 'Tagalog', tag: 'TGL' }, 'tgl': { name: 'Tagalog', tag: 'TGL' },
-    'esla': { name: 'Latin Spanish', tag: 'SPA' }, 'ptbr': { name: 'Brazilian Portuguese', tag: 'POR' }
+    'esla': { name: 'Latin Spanish', tag: 'SPA' }, 'ptbr': { name: 'Brazilian Portuguese', tag: 'POR' },
+    'pt-br': { name: 'Brazilian Portuguese', tag: 'POR' }
 };
 
 function getLangInfo(codeOrName) {
@@ -696,6 +771,7 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
         var releaseDate = extraArgs.releaseDate || '';
         var latestDate = extraArgs.lastAirDate || extraArgs.latestDate || '';
         var imdbId = extraArgs.imdbId || '';
+        var originalLanguage = extraArgs.originalLanguage || extraArgs.original_language || '';
 
         if (!mediaTitle) {
             try {
@@ -709,6 +785,7 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
                     releaseDate = releaseDate || fbDate;
                     latestDate = latestDate || fb.last_air_date || fbDate;
                     releaseYear = releaseYear || fbDate.substring(0, 4);
+                    originalLanguage = originalLanguage || fb.original_language || '';
                 }
             } catch (_) {}
         }
@@ -717,8 +794,9 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
         releaseYear = String(releaseYear || '2024');
         releaseDate = releaseDate || (releaseYear + '-01-01');
         latestDate = latestDate || releaseDate;
+        originalLanguage = originalLanguage || (mediaType === 'anime' ? 'ja' : 'en');
 
-        var nativePromise = (async function() {
+        var nativeRes = await (async function() {
             try {
                 var searchQ = mediaTitle.replace(/[^\w\s]/g, ' ').replace(/\s+/g, ' ').trim();
                 var items = await searchNativeSubjects(searchQ);
@@ -731,7 +809,7 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
                     }
                 }
                 var candResults = await Promise.all(cands.map(function(c) {
-                    return fetchNativeStreams(c, !isMovie, sNum, eNum, mediaTitle, releaseYear);
+                    return fetchNativeStreams(c, !isMovie, sNum, eNum, mediaTitle, releaseYear, originalLanguage);
                 }));
                 var allStreams = [];
                 var allSubs = [];
@@ -756,25 +834,8 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
             }
         })();
 
-        var subtitlesPromise = KEY_TOKEN
-            ? fetchSubtitles(tmdbId, effectiveType, sNum, eNum, mediaTitle, releaseYear, releaseDate, latestDate)
-            : Promise.resolve([]);
-
-        var vidstuckPromise = KEY_TOKEN ? (async function() {
-            try {
-                var serverResults = await Promise.all(SERVERS.map(function(srv) {
-                    return fetchServerStream(srv.id, tmdbId, effectiveType, sNum, eNum, mediaTitle, releaseYear, releaseDate, latestDate, imdbId);
-                }));
-                return { servers: serverResults };
-            } catch (_) {
-                return { servers: [] };
-            }
-        })() : Promise.resolve({ servers: [] });
-
-        var settled = await Promise.all([nativePromise, subtitlesPromise, vidstuckPromise]);
-        var nativeRes = settled[0];
-        var serverSubtitles = settled[1];
-        var serverResults = settled[2];
+        var serverSubtitles = [];
+        var serverResults = { servers: [] };
 
         var streams = [];
         var seenUrls = {};

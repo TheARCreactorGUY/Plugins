@@ -86,7 +86,7 @@ function parseQualityFromText(text) {
     if (/\b(?:1080[pi]|fhd)\b/i.test(t)) return '1080p';
     if (/\b720p\b/i.test(t)) return '720p';
     if (/\b(?:480p|540p|360p)\b/i.test(t)) return '480p';
-    var clean = t.replace(/\bds-?4k\b/gi, '').replace(/4k[- ]?remaster(?:ed)?/gi, '');
+    var clean = t.replace(/\bds-?4k\b/gi, '').replace(/\b4k[-_ ]?hdhub[a-z0-9.]*\b/gi, '').replace(/4k[- ]?remaster(?:ed)?/gi, '');
     if (/\b(?:4k|uhd)\b/i.test(clean)) return '4K 2160p';
     if (/\b(hd)\b/i.test(clean) && !/hdrip|webrip|hdts|hdtc/i.test(clean)) return '720p';
     if (/\b(sd)\b/i.test(clean)) return '480p';
@@ -355,6 +355,46 @@ async function resolveGreenmotorsUrl(gmUrl) {
     return null;
 }
 
+async function resolveHubCdnUrl(hubCdnUrl) {
+    try {
+        var res = await safeFetch(hubCdnUrl, {
+            headers: { 'User-Agent': USER_AGENT, 'Referer': GREENMOTORS_REFERER }
+        }, 2800);
+        if (!res.ok) return [];
+        var html = await res.text();
+        var rMatch = html.match(/reurl\s*=\s*["']([^"']+)["']/i) ||
+                     html.match(/href=["'](https?:\/\/[^"']*\?r=[a-zA-Z0-9+/=_-]+)["']/i);
+        var candidateUrl = null;
+        if (rMatch && rMatch[1]) {
+            var qMatch = rMatch[1].match(/[?&]r=([a-zA-Z0-9+/=_-]+)/);
+            if (qMatch) {
+                var decoded = gmDecodeB64(qMatch[1]);
+                if (decoded && decoded.indexOf('link=') >= 0) {
+                    var linkPart = decoded.split('link=')[1].split('&')[0];
+                    try { candidateUrl = decodeURIComponent(linkPart); } catch (_) { candidateUrl = linkPart; }
+                } else if (decoded && /^https?:\/\//i.test(decoded)) {
+                    candidateUrl = decoded;
+                }
+            }
+        }
+        if (!candidateUrl) {
+            var directMatch = html.match(/https:\/\/video-downloads\.googleusercontent\.com\/[^"'\s<>]+/i) ||
+                              html.match(/https:\/\/[^"'\s<>]*googleusercontent\.com\/[^"'\s<>]+/i);
+            if (directMatch) candidateUrl = directMatch[0];
+        }
+        if (candidateUrl && !DEFUNCT_OR_AD_REGEX.test(candidateUrl) && await analyzeCloudStreamHealth(candidateUrl)) {
+            return [{
+                serverName: 'HubCDN (Google CDN)',
+                displayName: 'HubCDN (Google CDN)',
+                url: candidateUrl,
+                priority: 1,
+                headers: { 'User-Agent': USER_AGENT }
+            }];
+        }
+    } catch (_) {}
+    return [];
+}
+
 async function unwrapHdhubIntermediary(rawUrl) {
     var curUrl = rawUrl;
     if (curUrl.indexOf('greenmotors.') >= 0) {
@@ -375,6 +415,7 @@ async function unwrapHdhubIntermediary(rawUrl) {
             }
             if (!hbHtml) return [];
 
+            var cdnLinks = [];
             var cloudLinks = [];
             var driveLinks = [];
             var seenHub = {};
@@ -384,17 +425,19 @@ async function unwrapHdhubIntermediary(rawUrl) {
                 var u = hm[1].replace(/&amp;/g, '&');
                 if (seenHub[u]) continue;
                 seenHub[u] = true;
-                if (u.indexOf('hubcloud.') >= 0 || u.indexOf('gamerxyt.') >= 0) cloudLinks.push(u);
+                if (u.indexOf('hubcdn.') >= 0) cdnLinks.push(u);
+                else if (u.indexOf('hubcloud.') >= 0 || u.indexOf('gamerxyt.') >= 0) cloudLinks.push(u);
                 else if (u.indexOf('hubdrive.') >= 0) driveLinks.push(u);
             }
-            var combined = cloudLinks.length > 0 ? cloudLinks : driveLinks;
-            return combined.slice(0, 2);
+            var combined = cdnLinks.slice(0, 1).concat(cloudLinks.slice(0, 2));
+            if (combined.length === 0) combined = driveLinks.slice(0, 2);
+            return combined;
         } catch (_) {
             return [];
         }
     }
 
-    if (curUrl.indexOf('hubdrive.') >= 0 || curUrl.indexOf('hubcloud.') >= 0 || curUrl.indexOf('gamerxyt.') >= 0) {
+    if (curUrl.indexOf('hubcdn.') >= 0 || curUrl.indexOf('hubdrive.') >= 0 || curUrl.indexOf('hubcloud.') >= 0 || curUrl.indexOf('gamerxyt.') >= 0) {
         return [curUrl];
     }
     return [];
@@ -505,7 +548,11 @@ async function resolveHubCloud(hubUrl, activeBase) {
 
             if (label.indexOf('FSL Server') >= 0 || label.indexOf('FSLv2 Server') >= 0 ||
                 href.indexOf('r2.cloudflarestorage.com') >= 0 || href.indexOf('r2.dev') >= 0) {
-                servers.push({ serverName: 'FSL R2', displayName: 'FSL R2', url: href, priority: 1, headers: { 'User-Agent': USER_AGENT } });
+                (function(fUrl) {
+                    asyncTasks.push(analyzeCloudStreamHealth(fUrl).then(function(ok) {
+                        if (ok) servers.push({ serverName: 'FSL R2', displayName: 'FSL R2', url: fUrl, priority: 1, headers: { 'User-Agent': USER_AGENT } });
+                    }).catch(function() {}));
+                })(href);
             } else if (label.indexOf('PixelServer') >= 0 || href.indexOf('pixeldrain') >= 0) {
                 if (href.indexOf('negn6f') >= 0) continue;
                 var directPxl = href.replace(/\/u\/([a-zA-Z0-9_-]+)/, '/api/file/$1?download')
@@ -529,6 +576,19 @@ async function resolveHubCloud(hubUrl, activeBase) {
                         }
                     }).catch(function() {}));
                 })(href);
+            } else if (label.indexOf('Watch Online') >= 0 || href.indexOf('hbplay.pages.dev') >= 0) {
+                var uMatch = href.match(/[?&]u=([a-zA-Z0-9+/=_-]+)/);
+                if (uMatch) {
+                    var decodedStream = gmDecodeB64(uMatch[1]);
+                    if (decodedStream && /^https?:\/\//i.test(decodedStream) && !seenUrls[decodedStream] && !DEFUNCT_OR_AD_REGEX.test(decodedStream)) {
+                        seenUrls[decodedStream] = true;
+                        (function(dsUrl) {
+                            asyncTasks.push(analyzeCloudStreamHealth(dsUrl).then(function(ok) {
+                                if (ok) servers.push({ serverName: 'FSL R2', displayName: 'FSL R2', url: dsUrl, priority: 1, headers: { 'User-Agent': USER_AGENT } });
+                            }).catch(function() {}));
+                        })(decodedStream);
+                    }
+                }
             }
         }
         if (asyncTasks.length > 0) await Promise.all(asyncTasks);
@@ -581,7 +641,24 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
     var externalSubs = initMetaAndBase[2];
 
     var searchTitle = meta.title.replace(/[^\w\s]/g, ' ').replace(/\s+/g, ' ').trim();
-    var candidates = await searchTypesense(searchTitle, activeBase);
+    var searchQueries = [searchTitle];
+    if (!isMovie) searchQueries.unshift(searchTitle + ' Season ' + sNum);
+    if (meta.imdbId && /^tt\d+$/i.test(meta.imdbId)) searchQueries.push(meta.imdbId);
+
+    var searchBatches = await Promise.all(searchQueries.map(function(sq) {
+        return searchTypesense(sq, activeBase).catch(function() { return []; });
+    }));
+    var candidates = [];
+    var seenCandUrls = {};
+    for (var sb = 0; sb < searchBatches.length; sb++) {
+        for (var ci = 0; ci < searchBatches[sb].length; ci++) {
+            var cItem = searchBatches[sb][ci];
+            if (cItem && cItem.url && !seenCandUrls[cItem.url]) {
+                seenCandUrls[cItem.url] = true;
+                candidates.push(cItem);
+            }
+        }
+    }
     if (candidates.length === 0) {
         var firstWord = searchTitle.split(' ')[0];
         if (firstWord && firstWord.length > 3) candidates = await searchTypesense(firstWord, activeBase);
@@ -658,9 +735,13 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
     if (!selected) return [];
 
     var targetUrl = selected.url;
-    try {
-        targetUrl = activeBase + new URL(targetUrl).pathname;
-    } catch (_) {}
+    if (/^https?:\/\//i.test(targetUrl)) {
+        try {
+            targetUrl = activeBase + new URL(targetUrl).pathname;
+        } catch (_) {}
+    } else {
+        targetUrl = activeBase + (targetUrl.charAt(0) === '/' ? '' : '/') + targetUrl;
+    }
 
     var postHtml = '';
     try {
@@ -679,7 +760,7 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
 
     if (isMovie) {
         var movieLinks = [];
-        var seenMovieQualities = {};
+        var seenMovieTiers = {};
         while ((m = aRegex.exec(postHtml)) !== null) {
             var href = m[1];
             var label = m[2].replace(/<[^>]+>/g, '').trim();
@@ -687,21 +768,25 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
 
             if (href.indexOf('hubdrive.') >= 0 || href.indexOf('hubcloud.') >= 0 ||
                 href.indexOf('gamerxyt.') >= 0 || href.indexOf('greenmotors.') >= 0 ||
-                href.indexOf('hblinks.') >= 0) {
+                href.indexOf('hblinks.') >= 0 || href.indexOf('hubcdn.') >= 0) {
+                var ctxSlice = postHtml.slice(Math.max(0, m.index - 250), m.index) + ' ' + label;
                 var linkQuality = extractQualityFromContext(postHtml, m.index, label) || '1080p';
-                if (!seenMovieQualities[linkQuality]) {
-                    seenMovieQualities[linkQuality] = true;
-                    movieLinks.push({ href: href, quality: linkQuality, context: postHtml.slice(Math.max(0, m.index - 250), m.index) + ' ' + label });
+                var linkTech = extractMediaTags(ctxSlice);
+                var tierKey = linkQuality + '|' + (linkTech.codec || '') + '|' + (linkTech.hdrType || '') + '|' + (linkTech.sourceType || '');
+                if (!seenMovieTiers[tierKey]) {
+                    seenMovieTiers[tierKey] = true;
+                    movieLinks.push({ href: href, quality: linkQuality, context: ctxSlice });
                 }
             }
         }
-        var selectedMovieLinks = movieLinks.slice(0, 4);
+        var selectedMovieLinks = movieLinks.slice(0, 6);
         for (var c = 0; c < selectedMovieLinks.length; c++) {
             (function(linkItem) {
                 streamPromises.push(
                     unwrapHdhubIntermediary(linkItem.href).then(async function(hubUrls) {
                         if (!hubUrls || hubUrls.length === 0) return [];
                         var nested = await Promise.all(hubUrls.map(function(u) {
+                            if (u.indexOf('hubcdn.') >= 0) return resolveHubCdnUrl(u).catch(function() { return []; });
                             return resolveHubCloud(u, activeBase).catch(function() { return []; });
                         }));
                         var merged = Array.prototype.concat.apply([], nested);
@@ -722,7 +807,7 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
 
             if (eHref.indexOf('hubdrive.') >= 0 || eHref.indexOf('hubcloud.') >= 0 ||
                 eHref.indexOf('gamerxyt.') >= 0 || eHref.indexOf('greenmotors.') >= 0 ||
-                eHref.indexOf('hblinks.') >= 0) {
+                eHref.indexOf('hblinks.') >= 0 || eHref.indexOf('hubcdn.') >= 0) {
                 var preSlice = postHtml.substring(Math.max(0, m.index - 400), m.index);
                 var hrIdx = preSlice.lastIndexOf('<hr');
                 var segPre = hrIdx >= 0 ? preSlice.slice(hrIdx) : preSlice;
@@ -749,7 +834,7 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
                 var rawL = m[2].replace(/<[^>]+>/g, '').trim();
                 if (/\b(?:pack|zip|batch)\b|\[\s*[0-9.]+\s*gb\s*\]/i.test(rawL)) continue;
                 if (rawH.indexOf('hubdrive.') >= 0 || rawH.indexOf('hubcloud.') >= 0 ||
-                    rawH.indexOf('greenmotors.') >= 0 || rawH.indexOf('hblinks.') >= 0) {
+                    rawH.indexOf('greenmotors.') >= 0 || rawH.indexOf('hblinks.') >= 0 || rawH.indexOf('hubcdn.') >= 0) {
                     allHubLinks.push(rawH);
                 }
             }
@@ -757,13 +842,14 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
             if (epIdx >= 0 && epIdx < allHubLinks.length) epCandidates.push({ href: allHubLinks[epIdx], quality: '1080p', context: '' });
         }
 
-        var topEpCandidates = epCandidates.slice(0, 2);
+        var topEpCandidates = epCandidates.slice(0, 4);
         for (var t = 0; t < topEpCandidates.length; t++) {
             (function(cand) {
                 streamPromises.push(
                     unwrapHdhubIntermediary(cand.href).then(async function(hubUrls) {
                         if (!hubUrls || hubUrls.length === 0) return [];
                         var nested = await Promise.all(hubUrls.map(function(u) {
+                            if (u.indexOf('hubcdn.') >= 0) return resolveHubCdnUrl(u).catch(function() { return []; });
                             return resolveHubCloud(u, activeBase).catch(function() { return []; });
                         }));
                         var merged = Array.prototype.concat.apply([], nested);
@@ -790,29 +876,35 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
             if (seenStreamKeys[streamKey]) continue;
             seenStreamKeys[streamKey] = true;
 
+            var itemAudio = parseAudiosFromText(selected.title + ' ' + (item.context || ''));
+            if (!itemAudio || itemAudio.tag === 'HIN' && audioInfo.isMulti) itemAudio = audioInfo;
             var tech = extractMediaTags(selected.title + ' ' + (item.context || ''));
             var techSuffix = tech.tags.length > 0 ? (' [' + tech.tags.join(' · ') + ']') : '';
 
+            var sizeMatch = (item.context || '').match(/\[\s*([0-9.]+\s*[MG]B)\s*\]/i) ||
+                            (item.context || '').match(/(\d+(?:\.\d+)?\s*(?:GB|MB))/i);
+            var parsedSize = sizeMatch ? sizeMatch[1].trim() : (isMovie ? '2.2 GB' : '900 MB');
+
             var finalTitle = isMovie
-                ? (meta.title + ' (' + meta.year + ') ' + audioInfo.badge + ' - HDHub4u ' + item.displayName + ' [' + item.quality + ']' + techSuffix)
-                : (meta.title + ' ' + epTag + ' ' + audioInfo.badge + ' - HDHub4u ' + item.displayName + ' [' + item.quality + ']' + techSuffix);
+                ? (meta.title + ' (' + meta.year + ') ' + itemAudio.badge + ' - HDHub4u ' + item.displayName + ' [' + item.quality + ']' + techSuffix)
+                : (meta.title + ' ' + epTag + ' ' + itemAudio.badge + ' - HDHub4u ' + item.displayName + ' [' + item.quality + ']' + techSuffix);
 
             var streamFormat = item.url.indexOf('.m3u8') >= 0 ? 'm3u8' :
                                (item.url.indexOf('.mpd') >= 0 ? 'mpd' :
                                ((item.url.indexOf('.mkv') >= 0 || item.url.indexOf('googleusercontent.com') >= 0) ? 'mkv' : 'mp4'));
             var stLabel = streamFormat === 'm3u8' ? 'HLS' : (streamFormat === 'mpd' ? 'DASH' : (streamFormat === 'mkv' ? 'Direct MKV' : 'Direct MP4'));
-            var descParts = [stLabel, item.quality, audioInfo.badge].concat(tech.tags);
+            var descParts = [stLabel, item.quality, parsedSize, itemAudio.badge].concat(tech.tags);
 
             finalStreams.push({
-                name: 'HDHub4u | HubCloud › ' + item.serverName + ' • ' + audioInfo.badge + ' (' + item.quality + ')' + techSuffix,
+                name: 'HDHub4u | HubCloud › ' + item.serverName + ' • ' + itemAudio.badge + ' (' + item.quality + ')' + techSuffix,
                 title: finalTitle,
-                rawTitle: selected.title,
+                rawTitle: finalTitle,
                 description: descParts.join(' • '),
                 url: item.url,
                 quality: item.quality,
                 isAdaptive: false,
                 streamType: stLabel,
-                size: isMovie ? '2.2 GB' : '900 MB',
+                size: parsedSize,
                 type: streamFormat === 'mkv' ? 'mp4' : streamFormat,
                 format: streamFormat,
                 container: streamFormat === 'mkv' ? 'mkv' : (streamFormat === 'mpd' ? 'dash' : (streamFormat === 'm3u8' ? 'hls' : 'mp4')),
@@ -820,10 +912,10 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
                 provider: 'hdhub4u',
                 server: 'HubCloud',
                 subServer: item.serverName,
-                language: (audioInfo.tag || 'hin').toLowerCase(),
+                language: (itemAudio.tag || 'hin').toLowerCase(),
                 headers: item.headers || { 'User-Agent': USER_AGENT },
                 subtitles: externalSubs,
-                audio: audioInfo,
+                audio: itemAudio,
                 hdrType: tech.hdrType,
                 codec: tech.codec,
                 audioFormat: tech.audioFormat,

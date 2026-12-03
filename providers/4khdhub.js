@@ -52,7 +52,10 @@ var LANGUAGE_MAP = {
     'it': { name: 'Italian', tag: 'ITA' }, 'ko': { name: 'Korean', tag: 'KOR' },
     'ru': { name: 'Russian', tag: 'RUS' }, 'ta': { name: 'Tamil', tag: 'TAM' },
     'te': { name: 'Telugu', tag: 'TEL' }, 'ml': { name: 'Malayalam', tag: 'MAL' },
-    'kn': { name: 'Kannada', tag: 'KAN' }
+    'kn': { name: 'Kannada', tag: 'KAN' }, 'bn': { name: 'Bengali', tag: 'BEN' },
+    'mr': { name: 'Marathi', tag: 'MAR' }, 'pa': { name: 'Punjabi', tag: 'PAN' },
+    'zh': { name: 'Chinese', tag: 'CHI' }, 'ar': { name: 'Arabic', tag: 'ARA' },
+    'pt': { name: 'Portuguese', tag: 'POR' }
 };
 
 function getLanguageInfo(code) {
@@ -60,7 +63,9 @@ function getLanguageInfo(code) {
     var lower = String(code).toLowerCase().trim();
     if (LANGUAGE_MAP[lower]) return LANGUAGE_MAP[lower];
     for (var k in LANGUAGE_MAP) {
-        if (LANGUAGE_MAP[k].name.toLowerCase() === lower) return LANGUAGE_MAP[k];
+        if (LANGUAGE_MAP[k].name.toLowerCase() === lower || LANGUAGE_MAP[k].tag.toLowerCase() === lower) {
+            return LANGUAGE_MAP[k];
+        }
     }
     return { name: String(code).toUpperCase(), tag: String(code).slice(0, 3).toUpperCase() };
 }
@@ -77,13 +82,20 @@ function parseAudiosFromText(text) {
     if (/\b(TAMIL|TAM)\b/i.test(upper)) langs.push('TAM');
     if (/\b(TELUGU|TEL)\b/i.test(upper)) langs.push('TEL');
     if (/\b(KOREAN|KOR)\b/i.test(upper)) langs.push('KOR');
-    if (/\b(JAPANESE|JPN)\b/i.test(upper)) langs.push('JPN');
+    if (/\b(JAPANESE|JPN|JAP)\b/i.test(upper)) langs.push('JPN');
     if (/\b(SPANISH|SPA)\b/i.test(upper)) langs.push('SPA');
-    if (/\b(FRENCH|FRA)\b/i.test(upper)) langs.push('FRA');
-    if (/\b(GERMAN|GER)\b/i.test(upper)) langs.push('GER');
+    if (/\b(FRENCH|FRA|FRE)\b/i.test(upper)) langs.push('FRA');
+    if (/\b(GERMAN|GER|DEU)\b/i.test(upper)) langs.push('GER');
+    if (/\b(ITALIAN|ITA)\b/i.test(upper)) langs.push('ITA');
     if (/\b(RUSSIAN|RUS)\b/i.test(upper)) langs.push('RUS');
     if (/\b(MALAYALAM|MAL)\b/i.test(upper)) langs.push('MAL');
     if (/\b(KANNADA|KAN)\b/i.test(upper)) langs.push('KAN');
+    if (/\b(BENGALI|BANGLA|BEN)\b/i.test(upper)) langs.push('BEN');
+    if (/\b(MARATHI|MAR)\b/i.test(upper)) langs.push('MAR');
+    if (/\b(PUNJABI|PAN)\b/i.test(upper)) langs.push('PAN');
+    if (/\b(CHINESE|MANDARIN|CANTONESE|CHI|ZHO)\b/i.test(upper)) langs.push('CHI');
+    if (/\b(PORTUGUESE|POR)\b/i.test(upper)) langs.push('POR');
+    if (/\b(ARABIC|ARA)\b/i.test(upper)) langs.push('ARA');
 
     var distinct = [];
     for (var i = 0; i < langs.length; i++) {
@@ -355,13 +367,20 @@ async function resolveHubCloud(hubUrl) {
 
             if (label.indexOf('FSL Server') >= 0 || label.indexOf('FSLv2 Server') >= 0 ||
                 href.indexOf('r2.cloudflarestorage.com') >= 0 || href.indexOf('r2.dev') >= 0) {
-                servers.push({
-                    serverName: 'FSL R2',
-                    displayName: 'FSL R2',
-                    url: href,
-                    priority: 1,
-                    headers: { 'User-Agent': DEFAULT_HEADERS['User-Agent'] }
-                });
+                var fslDisplay = label.indexOf('FSLv2') >= 0 ? 'FSLv2 R2' : 'FSL R2';
+                (function(fh, fDisp) {
+                    asyncTasks.push(analyzeCloudStreamHealth(fh).then(function(isHealthy) {
+                        if (isHealthy) {
+                            servers.push({
+                                serverName: 'FSL R2',
+                                displayName: fDisp,
+                                url: fh,
+                                priority: fDisp === 'FSL R2' ? 1 : 2,
+                                headers: { 'User-Agent': DEFAULT_HEADERS['User-Agent'] }
+                            });
+                        }
+                    }).catch(function() {}));
+                })(href, fslDisplay);
             } else if (label.indexOf('PixelServer') >= 0 || href.indexOf('pixeldrain') >= 0) {
                 if (href.indexOf('negn6f') >= 0) continue;
                 var directPixeldrain = href.replace(/\/u\/([a-zA-Z0-9_-]+)/, '/api/file/$1?download')
@@ -606,15 +625,22 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
     var eNum = Number(episode) || 1;
     var epTag = !isMovie ? ('S' + (sNum < 10 ? '0' : '') + sNum + 'E' + (eNum < 10 ? '0' : '') + eNum) : '';
 
+    var preSubsPromise = queryVdrkSubtitles(tmdbId, isMovie, sNum, eNum);
     var meta = await resolveMetadata(tmdbId, mediaType, extraArgs);
     var searchTitle = meta.title.replace(/[^\w\s]/g, ' ').replace(/\s+/g, ' ').trim();
 
     var initParallel = await Promise.all([
         search4khdHub(searchTitle),
-        queryVdrkSubtitles(tmdbId, isMovie, sNum, eNum)
+        preSubsPromise
     ]);
     var searchResults = initParallel[0];
     var externalSubs = initParallel[1];
+    if (searchResults.length === 0 && meta.title.indexOf(':') >= 0) {
+        var shortTitle = meta.title.split(':')[0].replace(/[^\w\s]/g, ' ').replace(/\s+/g, ' ').trim();
+        if (shortTitle && shortTitle !== searchTitle) {
+            searchResults = await search4khdHub(shortTitle);
+        }
+    }
     if (searchResults.length === 0) return [];
 
     var scoredResults = [];
@@ -663,9 +689,13 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
 
     if (releases.length === 0) return [];
 
-    // Prioritize top 4 releases covering distinct quality tiers
+    // Prioritize top 6 releases covering distinct quality tiers + alternate codecs/audio
     var qRank = { '4K 2160p': 4, '1080p': 3, '720p': 2, '480p': 1 };
-    releases.sort(function(a, b) { return (qRank[b.quality] || 0) - (qRank[a.quality] || 0); });
+    releases.sort(function(a, b) {
+        var qDiff = (qRank[b.quality] || 0) - (qRank[a.quality] || 0);
+        if (qDiff !== 0) return qDiff;
+        return (b.audio.isMulti ? 1 : 0) - (a.audio.isMulti ? 1 : 0);
+    });
     var selectedReleases = [];
     var seenQ = {};
     for (var ri = 0; ri < releases.length; ri++) {
@@ -674,10 +704,10 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
             selectedReleases.push(releases[ri]);
         }
     }
-    for (var rj = 0; rj < releases.length && selectedReleases.length < 4; rj++) {
+    for (var rj = 0; rj < releases.length && selectedReleases.length < 6; rj++) {
         if (selectedReleases.indexOf(releases[rj]) === -1) selectedReleases.push(releases[rj]);
     }
-    selectedReleases = selectedReleases.slice(0, 4);
+    selectedReleases = selectedReleases.slice(0, 6);
 
     var settled = await Promise.all(selectedReleases.map(async function(rel) {
         var hubUrl = await resolveGreenmotorsUrl(rel.link);
@@ -719,10 +749,18 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
         var stLabel = isHls ? 'HLS' : (isMkv ? 'Direct MKV' : 'Direct MP4');
         var descParts = [stLabel, quality, parsedSize, audio.badge].concat(tech.tags);
 
+        var matchRawTitle = !isMovie
+            ? (epRegex.test(rel.rawTitle || '') && cleanTitle(rel.rawTitle).indexOf(cleanTitle(meta.title)) >= 0
+                ? rel.rawTitle
+                : (meta.title + ' ' + epTag + ' ' + (rel.rawTitle || '')))
+            : ((meta.year && String(rel.rawTitle || '').indexOf(meta.year) >= 0 && cleanTitle(rel.rawTitle).indexOf(cleanTitle(meta.title)) >= 0)
+                ? rel.rawTitle
+                : (meta.title + ' (' + meta.year + ') ' + (rel.rawTitle || '')));
+
         streams.push({
             name: displayName,
             title: streamTitle,
-            rawTitle: rel.rawTitle || matching.title,
+            rawTitle: matchRawTitle.trim(),
             description: descParts.join(' • '),
             url: srv.url,
             quality: quality,

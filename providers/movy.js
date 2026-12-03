@@ -184,23 +184,32 @@ async function fetchSeed(tmdbId, forceRefresh) {
 }
 
 var LANGUAGE_MAP = {
-    'en': { name: 'English', tag: 'ENG' },
-    'ja': { name: 'Japanese', tag: 'JPN' },
-    'ko': { name: 'Korean', tag: 'KOR' },
-    'es': { name: 'Spanish', tag: 'SPA' },
-    'fr': { name: 'French', tag: 'FRA' },
-    'de': { name: 'German', tag: 'GER' },
-    'it': { name: 'Italian', tag: 'ITA' },
-    'hi': { name: 'Hindi', tag: 'HIN' },
-    'zh': { name: 'Chinese', tag: 'CHI' },
-    'ru': { name: 'Russian', tag: 'RUS' },
-    'pt': { name: 'Portuguese', tag: 'POR' },
-    'ar': { name: 'Arabic', tag: 'ARA' }
+    'en': { name: 'English', tag: 'ENG' }, 'eng': { name: 'English', tag: 'ENG' },
+    'ja': { name: 'Japanese', tag: 'JPN' }, 'jpn': { name: 'Japanese', tag: 'JPN' },
+    'ko': { name: 'Korean', tag: 'KOR' }, 'kor': { name: 'Korean', tag: 'KOR' },
+    'es': { name: 'Spanish', tag: 'SPA' }, 'spa': { name: 'Spanish', tag: 'SPA' },
+    'fr': { name: 'French', tag: 'FRA' }, 'fra': { name: 'French', tag: 'FRA' },
+    'de': { name: 'German', tag: 'GER' }, 'ger': { name: 'German', tag: 'GER' },
+    'it': { name: 'Italian', tag: 'ITA' }, 'ita': { name: 'Italian', tag: 'ITA' },
+    'hi': { name: 'Hindi', tag: 'HIN' }, 'hin': { name: 'Hindi', tag: 'HIN' },
+    'ta': { name: 'Tamil', tag: 'TAM' }, 'tam': { name: 'Tamil', tag: 'TAM' },
+    'te': { name: 'Telugu', tag: 'TEL' }, 'tel': { name: 'Telugu', tag: 'TEL' },
+    'ml': { name: 'Malayalam', tag: 'MAL' }, 'kn': { name: 'Kannada', tag: 'KAN' },
+    'bn': { name: 'Bengali', tag: 'BEN' }, 'mr': { name: 'Marathi', tag: 'MAR' },
+    'pa': { name: 'Punjabi', tag: 'PAN' }, 'ku': { name: 'Kurdish', tag: 'KUR' },
+    'zh': { name: 'Chinese', tag: 'CHI' }, 'ru': { name: 'Russian', tag: 'RUS' },
+    'pt': { name: 'Portuguese', tag: 'POR' }, 'ar': { name: 'Arabic', tag: 'ARA' },
+    'tr': { name: 'Turkish', tag: 'TUR' }, 'id': { name: 'Indonesian', tag: 'IND' },
+    'vi': { name: 'Vietnamese', tag: 'VIE' }, 'th': { name: 'Thai', tag: 'THA' },
+    'pl': { name: 'Polish', tag: 'POL' }, 'fa': { name: 'Persian', tag: 'PER' }
 };
 
 function getLanguageInfo(code) {
     if (!code) return { name: 'English', tag: 'ENG' };
     var lower = String(code).toLowerCase().trim();
+    if (lower === 'original' || lower.indexOf('original') >= 0 || lower === 'und') {
+        return { name: 'English', tag: 'ENG' };
+    }
     if (LANGUAGE_MAP[lower]) return LANGUAGE_MAP[lower];
     for (var k in LANGUAGE_MAP) {
         if (LANGUAGE_MAP[k].name.toLowerCase() === lower) {
@@ -212,7 +221,7 @@ function getLanguageInfo(code) {
 
 function normalizeQualityLabel(rawQuality) {
     var q = String(rawQuality || '').trim();
-    if (!q) return 'Auto';
+    if (!q || /^auto/i.test(q)) return 'Auto';
     if (/2160|4k|uhd/i.test(q)) return '4K 2160p';
     if (/1440|2k/i.test(q)) return '1440p';
     if (/1080/i.test(q)) return '1080p';
@@ -220,7 +229,7 @@ function normalizeQualityLabel(rawQuality) {
     if (/480|576/i.test(q)) return '480p';
     if (/360/i.test(q)) return '360p';
     if (/^\d{3,4}$/.test(q)) return q + 'p';
-    return q;
+    return 'Auto';
 }
 
 function extractMediaTags(text) {
@@ -476,6 +485,7 @@ async function queryServer(server, params, tmdbId, seed, timeoutMs) {
             var displayTag = itemAudio === 'Multi' ? '[MULTI]' : ('[' + itemTag + ']');
             var descParts = [streamTypeLabel, qualityLabel, itemAudio].concat(tech.tags);
 
+            var stHeaders = Object.assign({}, DEFAULT_HEADERS, parsed.headers || {}, src.headers || {});
             streams.push({
                 name: 'Movy | ' + server.name + ' › ' + subServerLabel + ' • ' + itemAudio + ' ' + displayTag + ' (' + qualityLabel + ')' + techSuffix,
                 title: titlePrefix + ' ' + displayTag + ' - Movy ' + server.name + ' [' + qualityLabel + ']' + techSuffix,
@@ -504,7 +514,7 @@ async function queryServer(server, params, tmdbId, seed, timeoutMs) {
                 audioFormat: tech.audioFormat,
                 sourceType: tech.sourceType,
                 tags: tech.tags,
-                headers: Object.assign({}, DEFAULT_HEADERS),
+                headers: stHeaders,
                 subtitles: mappedSubs
             });
         }
@@ -512,6 +522,60 @@ async function queryServer(server, params, tmdbId, seed, timeoutMs) {
         return { streams: streams, subtitles: mappedSubs };
     } catch (err) {
         return { streams: [], subtitles: [] };
+    }
+}
+
+function resolveRelativeUrl(rel, base) {
+    try { return new URL(rel, base).toString(); } catch (_) { return rel; }
+}
+
+function firstPlaylistEntry(text) {
+    var lines = String(text || '').split(/\r?\n/);
+    for (var i = 0; i < lines.length; i++) {
+        var line = lines[i].trim();
+        if (line && line.charAt(0) !== '#') return line;
+    }
+    return null;
+}
+
+async function isMovyStreamPlayable(st) {
+    try {
+        var hdrs = Object.assign({}, st.headers || {});
+        if (st.format !== 'hls') {
+            hdrs['Range'] = 'bytes=0-63';
+            var mp4Res = await fetchWithTimeout(st.url, { headers: hdrs }, 2200);
+            if (mp4Res.status < 200 || mp4Res.status >= 400) return false;
+            var mp4Ct = (mp4Res.headers.get('content-type') || '').toLowerCase();
+            return mp4Ct.indexOf('text/html') === -1;
+        }
+
+        var plRes = await fetchWithTimeout(st.url, { headers: hdrs }, 2200);
+        if (plRes.status < 200 || plRes.status >= 400) return false;
+        var plText = await plRes.text();
+        if (plText.indexOf('#EXTM3U') === -1) return false;
+
+        var nextRel = firstPlaylistEntry(plText);
+        if (!nextRel) return false;
+        var nextUrl = resolveRelativeUrl(nextRel, plRes.url || st.url);
+
+        if (plText.indexOf('#EXT-X-STREAM-INF') >= 0) {
+            var varRes = await fetchWithTimeout(nextUrl, { headers: hdrs }, 2000);
+            if (varRes.status < 200 || varRes.status >= 400) return false;
+            var varText = await varRes.text();
+            if (varText.indexOf('#EXTM3U') === -1) return false;
+            var segRel = firstPlaylistEntry(varText);
+            if (!segRel) return false;
+            nextUrl = resolveRelativeUrl(segRel, varRes.url || nextUrl);
+        }
+
+        var segHdrs = Object.assign({}, hdrs, { 'Range': 'bytes=0-63' });
+        var segRes = await fetchWithTimeout(nextUrl, { headers: segHdrs }, 2000);
+        if (segRes.status < 200 || segRes.status >= 400) return false;
+        var segCt = (segRes.headers.get('content-type') || '').toLowerCase();
+        if (segCt.indexOf('text/html') >= 0) return false;
+        return true;
+    } catch (_) {
+        return false;
     }
 }
 
@@ -577,15 +641,23 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
             }
         }
 
-        var aggregatedSubtitles = Array.from(masterSubsMap.values());
-        if (aggregatedSubtitles.length > 0) {
-            for (var sIdx = 0; sIdx < allStreams.length; sIdx++) {
-                allStreams[sIdx].subtitles = aggregatedSubtitles;
+        var healthResults = await Promise.allSettled(allStreams.map(isMovyStreamPlayable));
+        var healthyStreams = [];
+        for (var hIdx = 0; hIdx < allStreams.length; hIdx++) {
+            if (healthResults[hIdx].status === 'fulfilled' && healthResults[hIdx].value) {
+                healthyStreams.push(allStreams[hIdx]);
             }
         }
 
-        console.log('[Movy] Total streams discovered: ' + allStreams.length + ', subtitles: ' + aggregatedSubtitles.length);
-        return allStreams;
+        var aggregatedSubtitles = Array.from(masterSubsMap.values());
+        if (aggregatedSubtitles.length > 0) {
+            for (var sIdx = 0; sIdx < healthyStreams.length; sIdx++) {
+                healthyStreams[sIdx].subtitles = aggregatedSubtitles;
+            }
+        }
+
+        console.log('[Movy] Healthy streams discovered: ' + healthyStreams.length + '/' + allStreams.length + ', subtitles: ' + aggregatedSubtitles.length);
+        return healthyStreams;
     } catch (globalErr) {
         console.error('[Movy] Unexpected plugin error: ' + globalErr.message);
         return [];

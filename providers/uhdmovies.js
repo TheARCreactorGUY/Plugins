@@ -174,24 +174,27 @@ async function resolveMetadata(tmdbId, mediaType, extraArgs) {
     return { title: '', year: '' };
 }
 
-function calculatePostScore(targetTitle, targetYear, itemTitle, isMovie) {
+function calculatePostScore(targetTitle, targetYear, itemTitle, isMovie, sNum) {
     var cleanTarget = cleanTitle(targetTitle);
-    var cleanItem = cleanTitle(itemTitle);
+    var cleanItem = cleanTitle(stripReleaseMetadata(itemTitle));
+    var fullCleanItem = cleanTitle(itemTitle);
     var targetWords = cleanTarget.split(' ').filter(function(w) { return w.length > 1; });
     if (targetWords.length === 0) return 0;
 
     var matches = 0;
     for (var i = 0; i < targetWords.length; i++) {
-        if (cleanItem.indexOf(targetWords[i]) !== -1) matches++;
+        if (fullCleanItem.indexOf(targetWords[i]) !== -1) matches++;
     }
     if (matches / targetWords.length < 0.6) return -100;
 
     var score = matches * 10;
-    if (cleanItem.indexOf(cleanTarget) >= 0) score += 30;
+    if (fullCleanItem.indexOf(cleanTarget) >= 0) score += 30;
+    if (cleanItem === cleanTarget) score += 45;
+    else if (cleanItem.indexOf(cleanTarget) === 0) score += 20;
 
     var sequelRegex = /\b(2|3|4|5|6|7|8|9|ii|iii|iv|v|vi|part\s*\d+|chapter\s*\d+)\b/i;
     var targetSequelMatch = cleanTarget.match(sequelRegex);
-    var candSequelMatch = cleanTitle(stripReleaseMetadata(itemTitle)).match(sequelRegex);
+    var candSequelMatch = cleanItem.match(sequelRegex);
     var targetSequel = targetSequelMatch ? targetSequelMatch[0].replace(/\s+/g, '') : null;
     var candSequel = candSequelMatch ? candSequelMatch[0].replace(/\s+/g, '') : null;
 
@@ -208,48 +211,74 @@ function calculatePostScore(targetTitle, targetYear, itemTitle, isMovie) {
         }
         if (/season\s*\d+|complete\s*series|s\d{1,2}e\d{1,2}/i.test(itemTitle)) score -= 100;
     } else if (!isMovie) {
-        if (/\bmovie\b|\bfilm\b/i.test(itemTitle)) score -= 80;
+        if (/\bmovie\b|\bfilm\b|\bthe\s+last\s+attack\b/i.test(itemTitle)) score -= 80;
+        if (sNum) {
+            var rangeM = itemTitle.match(/season\s*0*(\d+)\s*(?:-|to)\s*0*(\d+)/i);
+            var singleM = itemTitle.match(/season\s*0*(\d+)/i);
+            if (rangeM) {
+                var rStart = parseInt(rangeM[1], 10);
+                var rEnd = parseInt(rangeM[2], 10);
+                score += (sNum >= rStart && sNum <= rEnd) ? 35 : -80;
+            } else if (singleM) {
+                score += (parseInt(singleM[1], 10) === sNum) ? 45 : -80;
+            }
+        }
     }
 
-    var spinoffRegex = /\b(?:the\s+challenge|in\s+conversation|making\s+of|behind\s+the\s+scenes|trailer|recap|explained|special)\b/i;
+    var spinoffRegex = /\b(?:tales\s+from|el\s+camino|aftershow|spin-?off|the\s+challenge|in\s+conversation|making\s+of|behind\s+the\s+scenes|trailer|recap|explained|special)\b/i;
     if (spinoffRegex.test(itemTitle) && !spinoffRegex.test(targetTitle || '')) score -= 120;
 
     return score;
 }
 
-async function searchPost(title, year, isMovie) {
-    var bases = BACKUP_URLS;
-    for (var bi = 0; bi < bases.length; bi++) {
-        try {
-            var url = bases[bi] + '/?s=' + encodeURIComponent(title);
-            var resp = await safeFetch(url, { headers: { 'User-Agent': USER_AGENT, 'Referer': bases[bi] + '/' } }, 3200);
-            if (!resp.ok) continue;
-            var html = await resp.text();
-            if (!html || html.indexOf('Just a moment...') >= 0) continue;
-
-            var linkRegex = /<a[^>]+href=["'](https:\/\/uhdmovies\.[^"']+\/download-[^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
-            var items = [];
-            var seen = {};
-            var m;
-            while ((m = linkRegex.exec(html)) !== null) {
-                var postUrl = m[1];
-                if (seen[postUrl]) continue;
-                seen[postUrl] = true;
-                var slug = postUrl.replace(/https?:\/\/[^\/]+\//, '').replace(/\/$/, '').replace(/^download-/, '');
-                var titleFromSlug = slug.replace(/-/g, ' ');
-                var text = m[2].replace(/<[^>]+>/g, '').trim();
-                var displayTitle = text.length > 5 ? text : titleFromSlug;
-                items.push({ url: postUrl, title: displayTitle, score: calculatePostScore(title, year, displayTitle, isMovie) });
-            }
-            items.sort(function(a, b) { return b.score - a.score; });
-            if (items.length > 0 && items[0].score >= 40) return items[0];
-        } catch (e) {}
+function parseSearchHtml(html, title, year, isMovie, sNum) {
+    var linkRegex = /<a[^>]+href=["'](https:\/\/uhdmovies\.[^"']+\/download-[^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+    var items = [];
+    var seen = {};
+    var m;
+    while ((m = linkRegex.exec(html)) !== null) {
+        var postUrl = m[1];
+        if (seen[postUrl]) continue;
+        seen[postUrl] = true;
+        var slug = postUrl.replace(/https?:\/\/[^\/]+\//, '').replace(/\/$/, '').replace(/^download-/, '');
+        var titleFromSlug = slug.replace(/-/g, ' ');
+        var text = m[2].replace(/<[^>]+>/g, '').trim();
+        var displayTitle = text.length > 5 ? text : titleFromSlug;
+        items.push({ url: postUrl, title: displayTitle, score: calculatePostScore(title, year, displayTitle, isMovie, sNum) });
     }
-    return null;
+    items.sort(function(a, b) { return b.score - a.score; });
+    return (items.length > 0 && items[0].score >= 40) ? items[0] : null;
+}
+
+async function fetchSearchBase(base, query) {
+    var url = base + '/?s=' + encodeURIComponent(query);
+    var resp = await safeFetch(url, { headers: { 'User-Agent': USER_AGENT, 'Referer': base + '/' } }, 3500);
+    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+    var html = await resp.text();
+    if (!html || html.indexOf('Just a moment...') >= 0) throw new Error('CF challenge');
+    return html;
+}
+
+async function searchPost(title, year, isMovie, sNum) {
+    var cleanQuery = String(title || '').replace(/[:]/g, ' ').replace(/\s+/g, ' ').trim();
+    try {
+        var htmlPrimary = await fetchSearchBase(BASE_URL, cleanQuery);
+        // Primary mirror responded cleanly; avoid hitting dead backup domains serially on misses
+        return parseSearchHtml(htmlPrimary, title, year, isMovie, sNum);
+    } catch (_) {}
+
+    var fallbacks = BACKUP_URLS.filter(function(b) { return b !== BASE_URL; });
+    if (fallbacks.length === 0) return null;
+    try {
+        var htmlBackup = await Promise.any(fallbacks.map(function(b) { return fetchSearchBase(b, cleanQuery); }));
+        return parseSearchHtml(htmlBackup, title, year, isMovie, sNum);
+    } catch (_) {
+        return null;
+    }
 }
 
 async function resolveNaukriAdda(sidUrl) {
-    var resp1 = await safeFetch(sidUrl, { headers: { 'User-Agent': USER_AGENT, 'Referer': BASE_URL + '/' } }, 4200);
+    var resp1 = await safeFetch(sidUrl, { headers: { 'User-Agent': USER_AGENT, 'Referer': BASE_URL + '/' } }, 5000);
     var html1 = await resp1.text();
     if (/cf-turnstile|challenges\.cloudflare\.com/i.test(html1)) throw new Error('CAPTCHA gated');
     var finalUrl1 = resp1.url || sidUrl;
@@ -269,7 +298,7 @@ async function resolveNaukriAdda(sidUrl) {
         method: 'POST',
         headers: { 'User-Agent': USER_AGENT, 'Content-Type': 'application/x-www-form-urlencoded', 'Referer': finalUrl1 },
         body: form1Params.join('&')
-    }, 4200);
+    }, 5000);
     var html2 = await resp2.text();
     var finalUrl2 = resp2.url || form1Action;
 
@@ -287,7 +316,7 @@ async function resolveNaukriAdda(sidUrl) {
         method: 'POST',
         headers: { 'User-Agent': USER_AGENT, 'Content-Type': 'application/x-www-form-urlencoded', 'Referer': finalUrl2 },
         body: form2Params.join('&')
-    }, 4200);
+    }, 5000);
     var html3 = await resp3.text();
     var finalUrl3 = resp3.url || form2Action;
 
@@ -304,10 +333,11 @@ async function resolveNaukriAdda(sidUrl) {
 
     var resp4 = await safeFetch(goUrl, {
         headers: { 'User-Agent': USER_AGENT, 'Referer': finalUrl3, 'Cookie': cookieName + '=' + cookieVal }
-    }, 4200);
+    }, 5000);
     var html4 = await resp4.text();
 
     var destMatch = html4.match(/window\.location\.replace\(\s*['"]([^'"]+)['"]\s*\)/i) ||
+                    html4.match(/['"](https?:\\?\/\\?\/[^'"]*driveseed\.[^'"]+\/r\?[^'"]+)['"]/i) ||
                     html4.match(/['"](https?:\/\/[^'"]*driveseed\.[^'"]+\/r\?[^'"]+)['"]/i);
     if (!destMatch) throw new Error('DriveSeed redirect not found');
 
@@ -319,9 +349,9 @@ async function analyzeCloudStreamHealth(streamUrl) {
     try {
         var probeRes = await safeFetch(streamUrl, {
             method: 'GET',
-            headers: { 'User-Agent': USER_AGENT, 'Range': 'bytes=0-0' },
+            headers: { 'User-Agent': USER_AGENT, 'Range': 'bytes=0-63' },
             redirect: 'follow'
-        }, 2200);
+        }, 3000);
 
         if (probeRes.status < 200 || probeRes.status >= 400) {
             return false;
@@ -342,7 +372,7 @@ async function resolveDriveSeed(driveSeedRUrl) {
     var resp5 = await safeFetch(driveSeedRUrl, {
         headers: { 'User-Agent': USER_AGENT, 'Referer': NAUKRI_REFERER },
         redirect: 'manual'
-    }, 3500);
+    }, 5000);
     var loc5 = resp5.headers && (resp5.headers.get('location') || resp5.headers.get('Location'));
     var fileUrl = '';
     if (loc5 && loc5.indexOf('/file/') !== -1) {
@@ -362,7 +392,7 @@ async function resolveDriveSeed(driveSeedRUrl) {
 
     var resp6 = await safeFetch(fileUrl, {
         headers: { 'User-Agent': USER_AGENT, 'Referer': driveSeedRUrl }
-    }, 3500);
+    }, 5500);
     var html6 = await resp6.text();
 
     var instantMatch = html6.match(/href=['"](https:\/\/[^'"]*cdn\.video-gen\.xyz\/[^'"]+)['"]/i) ||
@@ -379,7 +409,7 @@ async function resolveDriveSeed(driveSeedRUrl) {
     var resp7 = await safeFetch(instantUrl, {
         headers: { 'User-Agent': USER_AGENT, 'Referer': fileUrl },
         redirect: 'manual'
-    }, 3500);
+    }, 5000);
     var loc7 = resp7.headers && (resp7.headers.get('location') || resp7.headers.get('Location'));
     var finalUrl7 = loc7 || resp7.url || '';
 
@@ -563,9 +593,11 @@ async function queryVdrkSubtitles(tmdbId, isMovie, sNum, eNum) {
     }
 }
 
-async function resolveCandidateToStream(c, post, meta, isMovie, sNum, eNum, externalSubs) {
+async function resolveCandidateToStream(c, post, meta, isMovie, sNum, eNum, externalSubs, enqueueDriveSeed) {
     var driveSeedRUrl = await resolveNaukriAdda(c.url);
-    var streamUrl = await resolveDriveSeed(driveSeedRUrl);
+    var streamUrl = await enqueueDriveSeed(function() {
+        return resolveDriveSeed(driveSeedRUrl);
+    });
     if (!streamUrl) return null;
 
     var tech = c.tech || extractMediaTags(post.title);
@@ -582,10 +614,14 @@ async function resolveCandidateToStream(c, post, meta, isMovie, sNum, eNum, exte
     var stLabel = isHls ? 'HLS' : (isMkv ? 'Direct MKV' : 'Direct MP4');
     var descParts = [stLabel, c.quality, c.size, c.audio.badge].concat(tech.tags);
 
+    var matchRawTitle = isMovie
+        ? (meta.title + (meta.year ? ' (' + meta.year + ')' : '') + ' ' + c.rawContext)
+        : (meta.title + ' S' + pad(sNum, 2) + 'E' + pad(eNum, 2) + ' ' + c.rawContext);
+
     return {
         name: serverName,
         title: streamTitle,
-        rawTitle: post.title,
+        rawTitle: matchRawTitle.trim(),
         description: descParts.join(' • '),
         url: streamUrl,
         quality: c.quality,
@@ -621,18 +657,19 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
         var sNum = Number(season) || 1;
         var eNum = Number(episode) || 1;
 
+        var preSubsPromise = queryVdrkSubtitles(tmdbId, isMovie, sNum, eNum);
         var meta = await resolveMetadata(tmdbId, mediaType, extraArgs);
         if (!meta.title) return [];
 
         var searchAndSubs = await Promise.all([
-            searchPost(meta.title, meta.year, isMovie),
-            queryVdrkSubtitles(tmdbId, isMovie, sNum, eNum)
+            searchPost(meta.title, meta.year, isMovie, sNum),
+            preSubsPromise
         ]);
         var post = searchAndSubs[0];
         var externalSubs = searchAndSubs[1];
         if (!post) return [];
 
-        var postResp = await safeFetch(post.url, { headers: DEFAULT_HEADERS }, 3200);
+        var postResp = await safeFetch(post.url, { headers: DEFAULT_HEADERS }, 3500);
         if (!postResp.ok) return [];
         var postHtml = await postResp.text();
 
@@ -641,10 +678,23 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
             : extractTvLinks(postHtml, sNum, eNum, post.title);
         if (candidates.length === 0) return [];
 
-        // Resolve top 2 candidates concurrently (limits gateway concurrency to avoid rate-limiting)
-        var primaryBatch = candidates.slice(0, 2);
+        // Resolve NaukriAdda gateways concurrently, then serialize DriveSeed hits under 19s total budget
+        var startMs = Date.now();
+        var dsChain = Promise.resolve();
+        var enqueueDriveSeed = function(fn) {
+            var next = dsChain.then(function() {
+                if (Date.now() - startMs > 18000) return null;
+                return fn();
+            }, function() {
+                if (Date.now() - startMs > 18000) return null;
+                return fn();
+            });
+            dsChain = next.catch(function() {});
+            return next;
+        };
+        var primaryBatch = candidates.slice(0, 3);
         var settled = await Promise.allSettled(primaryBatch.map(function(c) {
-            return resolveCandidateToStream(c, post, meta, isMovie, sNum, eNum, externalSubs);
+            return resolveCandidateToStream(c, post, meta, isMovie, sNum, eNum, externalSubs, enqueueDriveSeed);
         }));
 
         var streams = [];
@@ -652,14 +702,6 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
             if (settled[i].status === 'fulfilled' && settled[i].value) {
                 streams.push(settled[i].value);
             }
-        }
-
-        // Fallback to 3rd candidate only if both primary candidates failed
-        if (streams.length === 0 && candidates.length > 2) {
-            try {
-                var fbStream = await resolveCandidateToStream(candidates[2], post, meta, isMovie, sNum, eNum, externalSubs);
-                if (fbStream) streams.push(fbStream);
-            } catch (_) {}
         }
 
         streams.sort(function(a, b) {
