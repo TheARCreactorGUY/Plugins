@@ -1,6 +1,6 @@
 {
   "name": "Community-Providers",
-  "version": "3.2.0",
+  "version": "3.3.0",
   "scrapers": [
     {
       "id": "movy",
@@ -59,8 +59,8 @@
     {
       "id": "4khdhub",
       "name": "4KHDHub",
-      "description": "Native high-speed direct stream provider for Movies, TV Shows, Webseries, and Anime aggregated from 4khdhub.one featuring health-checked FSL R2, 10Gbps Pixel Cloud, ZipDisk, and Pixeldrain servers with HDR/HEVC/Atmos tagging and subtitle aggregation",
-      "version": "1.6.0",
+      "description": "Native high-speed direct stream provider for Movies, TV Shows, Webseries, and Anime aggregated from 4khdhub.one featuring health-checked FSL R2, 10Gbps Pixel Cloud, ZipDisk, and Pixeldrain servers with source-accurate HDR/SDR/HEVC/size tagging and subtitle aggregation",
+      "version": "1.7.0",
       "author": "Euthopiar Core Team",
       "supportedTypes": [
         "movie",
@@ -145,8 +145,8 @@
     {
       "id": "freekz",
       "name": "Freekz",
-      "description": "High-speed multi-engine streaming provider for movies and TV shows powered by Freekz StreamHub featuring direct MP4 CDN mirrors (2160p, 1080p, 720p, 480p), strict Original + Dubbed matching, and accurate multi-language captions",
-      "version": "2.4.0",
+      "description": "High-speed multi-engine streaming provider for movies and TV shows powered by Freekz StreamHub featuring direct MP4 CDN mirrors (2160p, 1080p, 720p, 480p), strict Original + Dubbed matching, native libmpv header playback, and accurate multi-language captions",
+      "version": "2.5.0",
       "author": "Euthopiar Core Team",
       "supportedTypes": [
         "movie",
@@ -266,8 +266,8 @@
     {
       "id": "hdhub4u",
       "name": "HDHub4u",
-      "description": "High-speed multi-audio direct CDN streaming provider powered by new17.hdhub4u.cl with parallel Pingora API domain failover, Typesense multi-season search, HubCDN / 10Gbps Pixel Cloud / ZipDisk / Pixeldrain / health-checked FSL R2 servers, HDR/codec badges, and subtitle aggregation",
-      "version": "1.2.0",
+      "description": "High-speed multi-audio direct CDN streaming provider powered by new17.hdhub4u.cl with parallel Pingora API domain failover, Typesense multi-season search, HubCDN / 10Gbps Pixel Cloud / ZipDisk / Pixeldrain / health-checked FSL R2 servers, source-accurate quality/codec/size badges, and subtitle aggregation",
+      "version": "1.3.0",
       "author": "Euthopiar Core Team",
       "supportedTypes": [
         "movie",

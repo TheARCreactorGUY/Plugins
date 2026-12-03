@@ -378,7 +378,7 @@ async function fetchNativeStreams(candidate, isTv, season, episode, mediaTitle, 
     if (token) headers['Authorization'] = 'Bearer ' + token;
 
     var streamHeaders = {
-        'User-Agent': DEFAULT_HEADERS['User-Agent'],
+        'User-Agent': 'libmpv',
         'Referer': 'https://' + NATIVE_HOST + '/'
     };
 
@@ -639,7 +639,7 @@ function classifyFormat(item, url, defaultFormat) {
 function buildHeadersForStreamUrl(url) {
     var lower = String(url || '').toLowerCase();
     if (lower.indexOf('hakunaymatata.com') >= 0 || lower.indexOf('aoneroom.com') >= 0 || lower.indexOf(NATIVE_HOST) >= 0) {
-        return { 'User-Agent': DEFAULT_HEADERS['User-Agent'], 'Referer': 'https://' + NATIVE_HOST + '/' };
+        return { 'User-Agent': 'libmpv', 'Referer': 'https://' + NATIVE_HOST + '/' };
     }
     if (lower.indexOf('akamai') >= 0 || lower.indexOf('fastly') >= 0) {
         return { 'User-Agent': DEFAULT_HEADERS['User-Agent'], 'Origin': BASE_URL, 'Referer': BASE_URL + '/' };
