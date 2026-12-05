@@ -22,7 +22,23 @@ var API_DISCOVERY_HOSTS = [
     'https://mobidetect.cc',
     'https://mobidetect.live',
     'https://mobidetect.vip',
-    'https://mobidetect.xyz'
+    'https://mobidetect.xyz',
+    'https://mobidetect.ink',
+    'https://mobidetect.pro',
+    'https://mobidetect.store',
+    'https://mobidetect.shop',
+    'https://mobidetect.site',
+    'https://mobidetect.space',
+    'https://mobidetect.wiki',
+    'https://mobidetect.click',
+    'https://mobidetects.cc',
+    'https://mobidetects.art',
+    'https://mobidetects.top',
+    'https://mobidetects.xyz',
+    'https://mobidetects.ink',
+    'https://mobidetects.live',
+    'https://mobidetects.store',
+    'https://mobidetects.info'
 ];
 /* ========================================================================= */
 
@@ -413,28 +429,47 @@ async function resolveMetadata(tmdbId, mediaType, extraArgs) {
     var year = extraArgs.year || (extraArgs.releaseDate ? String(extraArgs.releaseDate).substring(0, 4) : '');
     var lastYear = extraArgs.lastYear || (extraArgs.lastAirDate ? String(extraArgs.lastAirDate).substring(0, 4) : '');
     var origLang = extraArgs.originalLanguage || extraArgs.original_language || '';
+    var originalTitle = extraArgs.originalTitle || extraArgs.original_title || extraArgs.original_name || '';
     var inProduction = typeof extraArgs.inProduction === 'boolean' ? extraArgs.inProduction : false;
+    var seasons = Array.isArray(extraArgs.seasons) ? extraArgs.seasons : [];
 
-    if (!title || !year || !origLang || (!isMovie && !lastYear)) {
+    if (!title || !year || !origLang || (!isMovie && (!lastYear || seasons.length === 0))) {
         try {
             var tmdbType = isMovie ? 'movie' : 'tv';
             var res = await safeFetch(TMDB_PROXY_URL + '/' + tmdbType + '/' + tmdbId + '?language=en-US', {}, 2500);
             if (res.ok) {
                 var data = await res.json();
                 title = title || data.title || data.name || '';
+                originalTitle = originalTitle || data.original_title || data.original_name || '';
                 year = year || (data.release_date || data.first_air_date || '').substring(0, 4);
                 lastYear = lastYear || (data.last_air_date || '').substring(0, 4);
                 origLang = origLang || data.original_language || '';
                 if (typeof data.in_production === 'boolean') inProduction = data.in_production;
+                if (!isMovie && Array.isArray(data.seasons) && seasons.length === 0) {
+                    seasons = data.seasons
+                        .filter(function(s) { return s && Number(s.season_number) > 0; })
+                        .map(function(s) {
+                            return {
+                                seasonNumber: Number(s.season_number),
+                                episodeCount: Number(s.episode_count) || 0,
+                                airYear: parseInt(String(s.air_date || '').substring(0, 4), 10) || 0
+                            };
+                        })
+                        .sort(function(a, b) { return a.seasonNumber - b.seasonNumber; });
+                }
             }
         } catch (e) {}
     }
 
     return {
         title: title || ('Media ' + tmdbId),
+        originalTitle: originalTitle || '',
+        alternativeTitles: Array.isArray(extraArgs.alternativeTitles) ? extraArgs.alternativeTitles : [],
         year: year || '',
         lastYear: lastYear || '',
         inProduction: inProduction,
+        seasons: seasons,
+        absoluteEpisode: parseInt(extraArgs.absoluteEpisode, 10) || 0,
         originalLanguage: origLang || (mediaType === 'anime' ? 'ja' : 'en')
     };
 }
@@ -471,20 +506,42 @@ function phoneticNormalize(t) {
     return String(t || '').replace(/aa+/g, 'a').replace(/ee+/g, 'i').replace(/oo+/g, 'u');
 }
 
-function scoreCandidateTitle(targetTitle, targetYear, candTitle, isMovie) {
-    var targetClean = cleanTitle(targetTitle);
-    var candClean = cleanTitle(candTitle);
+var TITLE_STOP_WORDS = {
+    'the': 1, 'a': 1, 'an': 1, 'of': 1, 'and': 1, 'in': 1,
+    'to': 1, 'for': 1, 'on': 1, 'with': 1, 'at': 1, 'by': 1, 'from': 1
+};
+
+function extractSignificantWords(cleanNorm) {
+    var parts = String(cleanNorm || '').split(' ').filter(Boolean);
+    var sig = parts.filter(function(w) { return w.length > 1 && !TITLE_STOP_WORDS[w]; });
+    if (sig.length === 0) sig = parts.filter(function(w) { return w.length > 1; });
+    if (sig.length === 0) sig = parts;
+    return sig;
+}
+
+function normalizeSequelToken(tok) {
+    if (!tok) return null;
+    var s = String(tok).toLowerCase().replace(/\s+/g, '');
+    s = s.replace(/parttwo/g, 'part2').replace(/partthree/g, 'part3').replace(/partfour/g, 'part4')
+         .replace(/partfive/g, 'part5').replace(/partone/g, 'part1')
+         .replace(/chaptertwo/g, 'chapter2').replace(/chapterthree/g, 'chapter3').replace(/chapterfour/g, 'chapter4');
+    return s;
+}
+
+function stripTvSeasonTail(rawTitle) {
+    return stripReleaseMetadata(rawTitle)
+        .replace(/\s*[:-]?\s*(?:final\s+season|the\s+final\s+chapters?)\b[\s\S]*/i, '');
+}
+
+function scoreCandidateTitle(targetTitle, targetYear, candTitle, isMovie, targetSeason) {
+    var rawTarget = String(targetTitle || '');
+    var rawCand = String(candTitle || '');
+    var targetClean = cleanTitle(rawTarget);
+    var candClean = cleanTitle(rawCand);
     var targetNorm = phoneticNormalize(targetClean);
     var candNorm = phoneticNormalize(candClean);
 
-    var stopWords = { 'the': 1, 'a': 1, 'an': 1, 'of': 1, 'and': 1, 'in': 1, 'to': 1, 'for': 1, 'on': 1, 'with': 1, 'at': 1, 'by': 1, 'from': 1 };
-    var targetWords = targetNorm.split(' ').filter(function(w) { return w.length > 1 && !stopWords[w]; });
-    if (targetWords.length === 0) {
-        targetWords = targetNorm.split(' ').filter(function(w) { return w.length > 1; });
-    }
-    if (targetWords.length === 0) {
-        targetWords = targetNorm.split(' ').filter(Boolean);
-    }
+    var targetWords = extractSignificantWords(targetNorm);
     if (targetWords.length === 0) return 0;
 
     var paddedCand = ' ' + candNorm + ' ';
@@ -492,33 +549,72 @@ function scoreCandidateTitle(targetTitle, targetYear, candTitle, isMovie) {
     for (var w = 0; w < targetWords.length; w++) {
         if (paddedCand.indexOf(' ' + targetWords[w] + ' ') >= 0) matchedWords++;
     }
-    if (matchedWords / targetWords.length < 0.6) return -100;
 
-    var candBase = cleanTitle(stripReleaseMetadata(candTitle));
+    var candRawBase = isMovie ? stripReleaseMetadata(rawCand) : stripTvSeasonTail(rawCand);
+    var candBase = cleanTitle(candRawBase);
     var candBaseNorm = phoneticNormalize(candBase);
     var candBaseWords = candBaseNorm.split(' ').filter(Boolean);
     var targetAllWords = targetNorm.split(' ').filter(Boolean);
+    var candSigWords = extractSignificantWords(candBaseNorm);
+
+    // Support TMDB titles with a subtitle suffix (e.g., "Demon Slayer: Kimetsu no Yaiba" -> "Demon Slayer")
+    var subtitlePrefix = rawTarget.split(/:\s+|\s+[-–—]\s+/)[0].trim();
+    var targetPrefixNorm = (subtitlePrefix && subtitlePrefix !== rawTarget) ? phoneticNormalize(cleanTitle(subtitlePrefix)) : '';
+    var isExactSubtitlePrefix = Boolean(
+        targetPrefixNorm &&
+        candBaseNorm === targetPrefixNorm &&
+        extractSignificantWords(targetPrefixNorm).length >= 2
+    );
+
+    if (matchedWords / targetWords.length < 0.6 && !isExactSubtitlePrefix) return -100;
 
     var score = matchedWords * 10;
-    if (candBaseNorm === targetNorm || (targetAllWords.length >= 2 && (' ' + candBaseNorm + ' ').indexOf(' ' + targetNorm + ' ') >= 0 && targetAllWords.length / Math.max(1, candBaseWords.length) >= 0.5)) {
-        score += 40;
+    if (candBaseNorm === targetNorm) {
+        score += 90;
+    } else if (isExactSubtitlePrefix) {
+        score += 65;
+    } else if (candSigWords.length === targetWords.length && candSigWords.join(' ') === targetWords.join(' ')) {
+        score += 55;
+    } else {
+        // Penalize extra unmatched content words on short titles (prevents "The Bear" -> "Masha and the Bear", "From" -> "From Rock Star to Killer")
+        var targetLookup = {};
+        for (var tw = 0; tw < targetAllWords.length; tw++) targetLookup[targetAllWords[tw]] = true;
+        var extraContentWords = 0;
+        for (var cw = 0; cw < candBaseWords.length; cw++) {
+            var word = candBaseWords[cw];
+            if (!TITLE_STOP_WORDS[word] && !targetLookup[word]) extraContentWords++;
+        }
+        if (targetWords.length <= 2 && extraContentWords > 0) {
+            score -= extraContentWords * 45;
+        } else if (extraContentWords >= 2) {
+            score -= extraContentWords * 25;
+        } else if (targetAllWords.length >= 2 && (' ' + candBaseNorm + ' ').indexOf(' ' + targetNorm + ' ') >= 0 && targetAllWords.length / Math.max(1, candBaseWords.length) >= 0.65) {
+            score += 35;
+        }
     }
     if (candBase === targetClean) score += 40;
-    if (targetAllWords.length === 1 && candBaseWords.length > 2) score -= 40;
 
-    var sequelRegex = /\b(2|3|4|5|6|7|8|9|ii|iii|iv|v|vi|part\s*\d+|chapter\s*\d+)\b/i;
+    var sequelRegex = /\b(2|3|4|5|6|7|8|9|ii|iii|iv|v|vi|part\s*(?:one|two|three|four|five|\d+)|chapter\s*(?:one|two|three|four|five|\d+))\b/i;
     var targetSequelMatch = targetClean.match(sequelRegex);
     var candSequelMatch = candBase.match(sequelRegex);
-    var targetSequel = targetSequelMatch ? targetSequelMatch[0].replace(/\s+/g, '') : null;
-    var candSequel = candSequelMatch ? candSequelMatch[0].replace(/\s+/g, '') : null;
+    var targetSequel = normalizeSequelToken(targetSequelMatch ? targetSequelMatch[0] : null);
+    var candSequel = normalizeSequelToken(candSequelMatch ? candSequelMatch[0] : null);
 
     if (!targetSequel && candSequel) score -= 80;
     else if (targetSequel && !candSequel) score -= 50;
     else if (targetSequel && candSequel && targetSequel !== candSequel) score -= 80;
 
+    if (!isMovie && targetSeason) {
+        var candSeasonMatch = rawCand.match(/\bseason\s*(\d+)\b/i);
+        if (candSeasonMatch) {
+            var candSeasonNum = parseInt(candSeasonMatch[1], 10);
+            score += (candSeasonNum === Number(targetSeason)) ? 45 : -90;
+        }
+    }
+
     if (targetYear) {
         var metaY = parseInt(targetYear, 10);
-        var candYearMatches = String(candTitle || '').match(/\b(19\d\d|20\d\d)\b/g);
+        var candYearMatches = rawCand.match(/\b(19\d\d|20\d\d)\b/g);
         if (candYearMatches && candYearMatches.length > 0) {
             var filteredYears = candYearMatches.filter(function(yStr) {
                 return (' ' + targetClean + ' ').indexOf(' ' + yStr + ' ') === -1;
@@ -531,9 +627,9 @@ function scoreCandidateTitle(targetTitle, targetYear, candTitle, isMovie) {
             }
         }
     }
-    if (isMovie && /season\s*\d+|complete\s*series|s\d{1,2}e\d{1,2}/i.test(candTitle)) {
+    if (isMovie && /season\s*\d+|complete\s*series|s\d{1,2}e\d{1,2}/i.test(rawCand)) {
         score -= 100;
-    } else if (!isMovie && /\bmovie\b|\bfilm\b/i.test(candTitle)) {
+    } else if (!isMovie && /\bmovie\b|\bfilm\b/i.test(rawCand)) {
         score -= 80;
     }
 
@@ -575,9 +671,502 @@ function parseEpisodeNum(epVal) {
     return trailing ? parseInt(trailing[1], 10) : NaN;
 }
 
+function parseNmSeasons(seasonsList) {
+    var list = seasonsList || [];
+    var out = [];
+    for (var i = 0; i < list.length; i++) {
+        var entry = list[i];
+        if (!entry) continue;
+        var label = String(entry.s || '');
+        var sMatch = label.match(/Season\s*(\d+)/i);
+        var epMatch = label.match(/\((\d+)\s*EP\)/i);
+        out.push({
+            sNum: sMatch ? parseInt(sMatch[1], 10) : (i + 1),
+            epCount: epMatch ? parseInt(epMatch[1], 10) : 0,
+            hasLabel: Boolean(sMatch),
+            entry: entry,
+            idx: i
+        });
+    }
+    return out;
+}
+
+function getTmdbSeason(meta, sNum) {
+    var list = (meta && meta.seasons) || [];
+    for (var i = 0; i < list.length; i++) {
+        if (list[i].seasonNumber === sNum) return list[i];
+    }
+    return null;
+}
+
+function computeTmdbAbsEpisode(meta, reqSeason, reqEpisode) {
+    if (meta && meta.absoluteEpisode > 0) return meta.absoluteEpisode;
+    var list = (meta && meta.seasons) || [];
+    if (list.length === 0) return 0;
+    var sum = 0;
+    var foundTarget = false;
+    for (var i = 0; i < list.length; i++) {
+        var s = list[i];
+        if (s.seasonNumber === reqSeason) {
+            foundTarget = true;
+            break;
+        }
+        if (s.seasonNumber < reqSeason) sum += (s.episodeCount || 0);
+    }
+    return foundTarget ? (sum + reqEpisode) : 0;
+}
+
+function scoreTvCandidate(tCand, tPost, baseScore, meta, reqSeason) {
+    var showScore = baseScore;
+    var metaY = meta.year ? parseInt(meta.year, 10) : 0;
+    var metaLastY = meta.lastYear ? parseInt(meta.lastYear, 10) : 0;
+    var showYear = parseInt(tPost.year, 10) || 0;
+    var nmSeasons = parseNmSeasons(tPost.season || []);
+    var tmdbSeasons = meta.seasons || [];
+
+    var reqTmdbSeason = getTmdbSeason(meta, reqSeason);
+    var reqSeasonAirY = reqTmdbSeason ? reqTmdbSeason.airYear : 0;
+
+    // Inspect structural agreement between NetMirror seasons and TMDB seasons
+    var compared = 0;
+    var exactEpMatches = 0;
+    var largeEpMismatches = 0;
+    var extraSeasonsBeyondTmdb = 0;
+    var reqSeasonStructMatch = false;
+    var nmTotalEps = 0;
+    var tmdbTotalEps = 0;
+
+    for (var i = 0; i < tmdbSeasons.length; i++) tmdbTotalEps += (tmdbSeasons[i].episodeCount || 0);
+
+    var isFinalSeasonCand = /\bfinal\s+season\b/i.test(String((tCand && tCand.t) || '')) && nmSeasons.length === 1 && tmdbSeasons.length > 1;
+    var lastTmdbSeason = tmdbSeasons.length > 0 ? tmdbSeasons[tmdbSeasons.length - 1] : null;
+
+    if (tmdbSeasons.length > 0) {
+        for (var j = 0; j < nmSeasons.length; j++) {
+            var ns = nmSeasons[j];
+            nmTotalEps += ns.epCount;
+            var ts = (isFinalSeasonCand && lastTmdbSeason) ? lastTmdbSeason : getTmdbSeason(meta, ns.sNum);
+            if (!ts) {
+                if (ns.sNum > tmdbSeasons.length && !meta.inProduction) {
+                    extraSeasonsBeyondTmdb++;
+                }
+                continue;
+            }
+            if (ns.epCount > 0 && ts.episodeCount > 0) {
+                compared++;
+                var diff = Math.abs(ns.epCount - ts.episodeCount);
+                if (diff <= Math.max(1, Math.floor(ts.episodeCount * 0.15))) {
+                    exactEpMatches++;
+                    if (ns.sNum === reqSeason || (isFinalSeasonCand && lastTmdbSeason && lastTmdbSeason.seasonNumber === reqSeason)) {
+                        reqSeasonStructMatch = true;
+                    }
+                } else if (diff > Math.max(3, Math.ceil(ts.episodeCount * 0.4))) {
+                    largeEpMismatches++;
+                }
+            }
+        }
+    }
+
+    if (isFinalSeasonCand && lastTmdbSeason) {
+        showScore += (reqSeason === lastTmdbSeason.seasonNumber) ? 50 : -90;
+    }
+
+    var splitSingleSeasonAnime = (tmdbSeasons.length === 1 && tmdbTotalEps > 0 && nmTotalEps > 0 && nmTotalEps <= tmdbTotalEps + 2);
+    var strongStructMatch = (exactEpMatches >= 2 && largeEpMismatches === 0) || (compared === 1 && exactEpMatches === 1 && largeEpMismatches === 0);
+
+    if (exactEpMatches >= 2 && largeEpMismatches === 0) {
+        showScore += 55;
+    } else if (nmSeasons.length === 1 && reqSeasonStructMatch) {
+        showScore += 50;
+    }
+
+    if (metaY && showYear) {
+        var currentYear = new Date().getFullYear();
+        var hasTmdbDetails = Boolean(metaLastY || tmdbSeasons.length > 0);
+        var runEndY = meta.inProduction ? Math.max(metaLastY || metaY, currentYear) : (metaLastY || metaY);
+        var premiereMatch = Math.abs(showYear - metaY) <= 2;
+        var seasonYearMatch = Boolean(reqSeasonAirY && Math.abs(showYear - reqSeasonAirY) <= 2);
+        var inRunWindow = showYear >= (metaY - 2) && showYear <= (runEndY + 2);
+
+        if (premiereMatch) {
+            showScore += 60;
+        } else if (seasonYearMatch) {
+            showScore += 50;
+        } else if (inRunWindow) {
+            showScore += 25;
+        } else if (strongStructMatch) {
+            // Re-uploaded archive series (e.g., Hotstar tagging Avatar 2005 as 2023) verified by exact season/episode counts
+            showScore += 35;
+        } else if (!hasTmdbDetails && showYear > metaY && nmSeasons.length >= 3) {
+            // If TMDB full series details are unreachable, do not discard multi-season ongoing uploads
+            showScore += 15;
+        } else {
+            showScore -= 220;
+        }
+
+        // Guard homonyms & remakes whose season/episode counts structurally contradict TMDB (e.g., Avatar Live vs Anime, ONE PIECE Live vs Anime, Shameless US vs UK)
+        var severeConflict = !splitSingleSeasonAnime && tmdbSeasons.length >= 2 && compared >= 2 && (
+            (exactEpMatches === 0 && largeEpMismatches >= 2) ||
+            (!premiereMatch && !seasonYearMatch && largeEpMismatches > exactEpMatches && (exactEpMatches / compared) < 0.25)
+        );
+        var partialRemakeConflict = !premiereMatch && !seasonYearMatch && !splitSingleSeasonAnime && tmdbSeasons.length > 0 && exactEpMatches === 0 && (largeEpMismatches > 0 || extraSeasonsBeyondTmdb >= 2);
+        if (severeConflict || partialRemakeConflict) {
+            showScore -= 220;
+        }
+    }
+
+    return showScore;
+}
+
+async function findEpisodeInSeason(seasonId, targetEp, headers) {
+    var targetPage = Math.max(1, Math.floor((targetEp - 1) / 10) + 1);
+    var fetchPage = async function(pageNum) {
+        var url = cachedApiBase + '/newtv/episodes.php?id=' + seasonId + '&page=' + pageNum;
+        var res = await safeFetch(url, { headers: headers }, 2800);
+        return res.ok ? await res.json() : {};
+    };
+
+    var epJson = await fetchPage(targetPage);
+    var epList = epJson.episodes || [];
+    var matchedEp = epList.find(function(e) { return parseEpisodeNum(e.ep) === targetEp; });
+    if (matchedEp) return matchedEp;
+
+    if (epList.length === 0 && targetPage > 1) {
+        var p1Json = await fetchPage(1);
+        var p1List = p1Json.episodes || [];
+        matchedEp = p1List.find(function(e) { return parseEpisodeNum(e.ep) === targetEp; });
+        if (matchedEp) return matchedEp;
+
+        if (p1List.length > 0) {
+            var p1First = parseEpisodeNum(p1List[0].ep);
+            var p1Last = parseEpisodeNum(p1List[p1List.length - 1].ep);
+            if (!isNaN(p1First) && !isNaN(p1Last) && targetEp > p1Last) {
+                var relPage = Math.floor((targetEp - p1First) / 10) + 1;
+                if (relPage > 1 && relPage !== targetPage) {
+                    var relJson = await fetchPage(relPage);
+                    matchedEp = (relJson.episodes || []).find(function(e) { return parseEpisodeNum(e.ep) === targetEp; });
+                    if (matchedEp) return matchedEp;
+                }
+            }
+        }
+    } else if (epList.length > 0) {
+        var lastEpNum = parseEpisodeNum(epList[epList.length - 1].ep);
+        var firstEpNum = parseEpisodeNum(epList[0].ep);
+        var altPage = 0;
+        if (!isNaN(firstEpNum) && firstEpNum > 1 && targetEp > lastEpNum) {
+            altPage = targetPage + Math.max(1, Math.floor((targetEp - firstEpNum) / 10) - (targetPage - 1));
+        } else if (lastEpNum < targetEp && epJson.nextPageShow) {
+            altPage = targetPage + 1;
+        } else if (!isNaN(firstEpNum) && firstEpNum > targetEp && targetPage > 1) {
+            altPage = Math.max(1, targetPage - Math.floor((firstEpNum - targetEp + 9) / 10));
+        }
+        if (altPage >= 1 && altPage !== targetPage) {
+            var altJson = await fetchPage(altPage);
+            var altList = altJson.episodes || [];
+            matchedEp = altList.find(function(e) { return parseEpisodeNum(e.ep) === targetEp; });
+            if (matchedEp) return matchedEp;
+
+            if (altPage > 1 && altList.length > 0) {
+                var p1Json2 = await fetchPage(1);
+                var p1List2 = p1Json2.episodes || [];
+                matchedEp = p1List2.find(function(e) { return parseEpisodeNum(e.ep) === targetEp; });
+                if (matchedEp) return matchedEp;
+                if (p1List2.length > 0) {
+                    var p1First2 = parseEpisodeNum(p1List2[0].ep);
+                    var exactPage2 = !isNaN(p1First2) ? (Math.floor((targetEp - p1First2) / 10) + 1) : 0;
+                    if (exactPage2 > 1 && exactPage2 !== targetPage && exactPage2 !== altPage) {
+                        var exJson = await fetchPage(exactPage2);
+                        matchedEp = (exJson.episodes || []).find(function(e) { return parseEpisodeNum(e.ep) === targetEp; });
+                        if (matchedEp) return matchedEp;
+                    }
+                }
+            }
+        }
+    }
+
+    return null;
+}
+
+async function resolveShowEpisode(showEntry, meta, reqSeason, reqEpisode, headers) {
+    var seasonsList = (showEntry.postJson && showEntry.postJson.season) || [];
+    if (seasonsList.length === 0) return null;
+
+    var nmSeasons = parseNmSeasons(seasonsList);
+    var tmdbSeasons = meta.seasons || [];
+    var reqTmdbSeason = getTmdbSeason(meta, reqSeason);
+    var tmdbAbsEp = computeTmdbAbsEpisode(meta, reqSeason, reqEpisode);
+
+    var isFinalSeasonCand = /\bfinal\s+season\b/i.test(String((showEntry.item && showEntry.item.t) || '')) && nmSeasons.length === 1 && tmdbSeasons.length > 1;
+    var lastTmdbSeason = tmdbSeasons.length > 0 ? tmdbSeasons[tmdbSeasons.length - 1] : null;
+
+    var hasLabeled = nmSeasons.some(function(ns) { return ns.hasLabel; });
+    var directNm = null;
+    for (var i = 0; i < nmSeasons.length; i++) {
+        if (nmSeasons[i].hasLabel && nmSeasons[i].sNum === reqSeason) {
+            directNm = nmSeasons[i];
+            break;
+        }
+    }
+    if (!directNm && !hasLabeled && reqSeason >= 1 && reqSeason <= nmSeasons.length) {
+        directNm = nmSeasons[reqSeason - 1];
+    }
+    if (!directNm && isFinalSeasonCand && lastTmdbSeason && reqSeason === lastTmdbSeason.seasonNumber) {
+        directNm = nmSeasons[0];
+    }
+
+    // Build cumulative anime/merged-season mapping candidate if TMDB seasons and NetMirror seasons diverge
+    var mappedNm = null;
+    var mappedLocalEp = 0;
+    if (tmdbAbsEp > 0 && nmSeasons.length > 0) {
+        var prefix = 0;
+        for (var j = 0; j < nmSeasons.length; j++) {
+            var ns = nmSeasons[j];
+            if (ns.epCount <= 0) break;
+            if (tmdbAbsEp > prefix && tmdbAbsEp <= prefix + ns.epCount) {
+                mappedNm = ns;
+                mappedLocalEp = tmdbAbsEp - prefix;
+                break;
+            }
+            prefix += ns.epCount;
+        }
+    }
+
+    // Prefer cumulative remapping ahead of direct only when direct season epCount conflicts cleanly and cumulative season aligns
+    var preferCumulativeFirst = Boolean(
+        mappedNm &&
+        directNm &&
+        mappedNm.entry.id !== directNm.entry.id &&
+        reqTmdbSeason &&
+        reqTmdbSeason.episodeCount > 0 &&
+        directNm.epCount > 0 &&
+        Math.abs(directNm.epCount - reqTmdbSeason.episodeCount) >= 2 &&
+        Math.abs(mappedNm.epCount - reqTmdbSeason.episodeCount) <= 1
+    );
+
+    if (preferCumulativeFirst) {
+        var remappedEp = await findEpisodeInSeason(mappedNm.entry.id, mappedLocalEp, headers);
+        if (!remappedEp && tmdbAbsEp !== mappedLocalEp) {
+            remappedEp = await findEpisodeInSeason(mappedNm.entry.id, tmdbAbsEp, headers);
+        }
+        if (remappedEp && remappedEp.id) return remappedEp;
+    }
+
+    if (directNm && directNm.entry && directNm.entry.id) {
+        var directEp = await findEpisodeInSeason(directNm.entry.id, reqEpisode, headers);
+        if (directEp && directEp.id) return directEp;
+    }
+
+    if (mappedNm && mappedNm.entry && mappedNm.entry.id && (!directNm || mappedNm.entry.id !== directNm.entry.id || mappedLocalEp !== reqEpisode)) {
+        var cumEp = await findEpisodeInSeason(mappedNm.entry.id, tmdbAbsEp, headers);
+        if (!cumEp && mappedLocalEp !== tmdbAbsEp) {
+            cumEp = await findEpisodeInSeason(mappedNm.entry.id, mappedLocalEp, headers);
+        }
+        if (cumEp && cumEp.id) return cumEp;
+    }
+
+    // Fallback for long-running shows indexed with offset season numbers (e.g., ONE PIECE S38 starting at ep 1089)
+    if (tmdbAbsEp >= 100 && !directNm) {
+        for (var k = 0; k < nmSeasons.length && k < 3; k++) {
+            var tailNm = nmSeasons[k];
+            if (!tailNm.entry || !tailNm.entry.id) continue;
+            var probeJson = await safeFetch(cachedApiBase + '/newtv/episodes.php?id=' + tailNm.entry.id + '&page=1', { headers: headers }, 2200)
+                .then(function(r) { return r.ok ? r.json() : {}; })
+                .catch(function() { return {}; });
+            var probeEps = probeJson.episodes || [];
+            if (probeEps.length > 0) {
+                var firstNum = parseEpisodeNum(probeEps[0].ep);
+                if (!isNaN(firstNum) && tmdbAbsEp >= firstNum && (tailNm.epCount <= 0 || tmdbAbsEp < firstNum + tailNm.epCount)) {
+                    var offsetEp = await findEpisodeInSeason(tailNm.entry.id, tmdbAbsEp, headers);
+                    if (offsetEp && offsetEp.id) return offsetEp;
+                }
+            }
+        }
+    }
+
+    return null;
+}
+
+async function resolveStreamFromPlayId(playId, selectedTitle, ott, meta, isMovie, season, episode, sessionState, headers, vdrkPromise) {
+    var playerUrl = cachedApiBase + '/newtv/player.php?id=' + playId;
+    var pRes = await safeFetch(playerUrl, { headers: headers }, 3000);
+    if (!pRes.ok) return null;
+    var pJson = await pRes.json();
+
+    var isStatusValid = pJson && pJson.status === 'ok' && Boolean(pJson.video_link) && pJson.video_link.indexOf('?in=') >= 0;
+    if (!isStatusValid) {
+        var freshCookie = await getSessionCookie(true);
+        if (freshCookie) {
+            sessionState.cookie = freshCookie;
+            headers['Cookie'] = freshCookie;
+            headers['Usertoken'] = decodeURIComponent(freshCookie.replace(/^t_hash_t=/, ''));
+            pRes = await safeFetch(playerUrl, { headers: headers }, 2800);
+            if (pRes.ok) pJson = await pRes.json();
+            isStatusValid = pJson && pJson.status === 'ok' && Boolean(pJson.video_link) && pJson.video_link.indexOf('?in=') >= 0;
+        }
+    }
+
+    if (!isStatusValid) return null;
+
+    var effectiveReferer = (pJson.referer && /^https?:\/\//i.test(pJson.referer))
+        ? (pJson.referer.replace(/\/+$/, '') + '/')
+        : (VERIFY_BASE + '/');
+    var streamHeaders = {
+        'User-Agent': DEFAULT_HEADERS['User-Agent'],
+        'Referer': effectiveReferer
+    };
+    if (sessionState.cookie) streamHeaders['Cookie'] = sessionState.cookie;
+
+    var masterUrl = resolveRelativeUrl(pJson.video_link, cachedApiBase);
+    var plRes = await safeFetch(masterUrl, { headers: streamHeaders }, 2800);
+    if (!plRes.ok) return null;
+    var plText = await plRes.text();
+    var rawPlaylistInfo = parseMasterPlaylist(plText, masterUrl, streamHeaders, meta.originalLanguage);
+    if (rawPlaylistInfo.isDecoy || !rawPlaylistInfo.firstVariantUrl) return null;
+
+    // Pin the highest-resolution tier when multiple variants exist so players with DEFAULT=YES on 720p do not downgrade
+    var selectedMasterUrl = masterUrl;
+    var playlistInfo = rawPlaylistInfo;
+    if (rawPlaylistInfo.highestTierParam && !/[?&]q=/i.test(masterUrl)) {
+        try {
+            var pinnedUrl = masterUrl + (masterUrl.indexOf('?') >= 0 ? '&' : '?') + 'q=' + encodeURIComponent(rawPlaylistInfo.highestTierParam);
+            var pinnedRes = await safeFetch(pinnedUrl, { headers: streamHeaders }, 2400);
+            if (pinnedRes && pinnedRes.ok) {
+                var pinnedText = await pinnedRes.text();
+                var pinnedInfo = parseMasterPlaylist(pinnedText, pinnedUrl, streamHeaders, meta.originalLanguage);
+                if (!pinnedInfo.isDecoy && pinnedInfo.firstVariantUrl && pinnedInfo.maxPixels >= rawPlaylistInfo.maxPixels) {
+                    selectedMasterUrl = pinnedUrl;
+                    playlistInfo = pinnedInfo;
+                }
+            }
+        } catch (_) {}
+    }
+
+    // Live health check on highest video variant (+ audio track & first sub in parallel)
+    var finalSubs = playlistInfo.subs || [];
+    var checks = await Promise.all([
+        safeFetch(playlistInfo.firstVariantUrl, { headers: streamHeaders }, 2800).catch(function() { return { ok: false }; }),
+        playlistInfo.firstAudioUrl
+            ? safeFetch(playlistInfo.firstAudioUrl, { headers: streamHeaders }, 2800).catch(function() { return { ok: false }; })
+            : Promise.resolve({ ok: true }),
+        finalSubs.length > 0
+            ? safeFetch(finalSubs[0].url, {
+                method: 'GET',
+                headers: Object.assign({ 'Range': 'bytes=0-63' }, streamHeaders)
+            }, 1800).catch(function() { return { ok: false }; })
+            : Promise.resolve(null)
+    ]);
+
+    var aRes = checks[1];
+    if (!aRes || !aRes.ok) return null;
+
+    var vRes = checks[0];
+    var vText = (vRes && vRes.ok) ? await vRes.text() : '';
+    if (!vRes || !vRes.ok || vText.indexOf('#EXTM3U') === -1) {
+        var recovered = false;
+        var fallbackVariants = rawPlaylistInfo.variants || [];
+        for (var vi = 1; vi < fallbackVariants.length && vi < 3; vi++) {
+            var fbVar = fallbackVariants[vi];
+            if (!fbVar || !fbVar.url || fbVar.url === playlistInfo.firstVariantUrl) continue;
+            try {
+                var fbCheck = await safeFetch(fbVar.url, { headers: streamHeaders }, 2400);
+                if (!fbCheck || !fbCheck.ok) continue;
+                var fbText = await fbCheck.text();
+                if (fbText.indexOf('#EXTM3U') === -1) continue;
+                if (fbVar.tierParam && !/[?&]q=/i.test(masterUrl)) {
+                    var fbMasterUrl = masterUrl + (masterUrl.indexOf('?') >= 0 ? '&' : '?') + 'q=' + encodeURIComponent(fbVar.tierParam);
+                    var fbMasterRes = await safeFetch(fbMasterUrl, { headers: streamHeaders }, 2200).catch(function() { return null; });
+                    if (fbMasterRes && fbMasterRes.ok) {
+                        var fbInfo = parseMasterPlaylist(await fbMasterRes.text(), fbMasterUrl, streamHeaders, meta.originalLanguage);
+                        if (!fbInfo.isDecoy && fbInfo.firstVariantUrl) {
+                            selectedMasterUrl = fbMasterUrl;
+                            playlistInfo = fbInfo;
+                            recovered = true;
+                            break;
+                        }
+                    }
+                }
+                selectedMasterUrl = rawPlaylistInfo.firstAudioUrl ? masterUrl : fbVar.url;
+                playlistInfo = Object.assign({}, rawPlaylistInfo, {
+                    quality: fbVar.w >= 1800 || fbVar.h >= 900 ? '1080p' : (fbVar.w >= 1200 || fbVar.h >= 650 ? '720p' : '480p'),
+                    isAdaptive: Boolean(rawPlaylistInfo.firstAudioUrl),
+                    maxPixels: fbVar.pixels || 0,
+                    firstVariantUrl: fbVar.url
+                });
+                recovered = true;
+                break;
+            } catch (_) {}
+        }
+        if (!recovered) return null;
+    }
+
+    var subsOk = false;
+    if (finalSubs.length > 0) {
+        var subCheck = checks[2];
+        if (subCheck && subCheck.ok) {
+            var subCt = getHeader(subCheck.headers, 'content-type');
+            if (subCt.toLowerCase().indexOf('text/html') === -1) subsOk = true;
+        }
+    }
+    if (!subsOk) {
+        var externalSubs = await vdrkPromise;
+        finalSubs = Array.isArray(externalSubs) ? externalSubs : [];
+    }
+    playlistInfo.subs = finalSubs;
+
+    var streamTypeLabel = playlistInfo.isAdaptive ? 'Adaptive HLS' : 'HLS';
+    var techSuffix = playlistInfo.tags.length > 0 ? (' [' + playlistInfo.tags.join(' · ') + ']') : '';
+
+    var epTag = !isMovie ? ('S' + (season < 10 ? '0' : '') + season + 'E' + (episode < 10 ? '0' : '') + episode) : '';
+    var streamTitle = isMovie
+        ? (meta.title + (meta.year ? ' (' + meta.year + ')' : '') + ' ' + playlistInfo.badge + ' - Net77 ' + ott.name + ' [' + playlistInfo.quality + ']' + techSuffix)
+        : (meta.title + ' ' + epTag + ' ' + playlistInfo.badge + ' - Net77 ' + ott.name + ' [' + playlistInfo.quality + ']' + techSuffix);
+
+    var displayName = 'Net77 | ' + ott.name + ' › ' + streamTypeLabel + ' • ' + playlistInfo.badge + ' (' + playlistInfo.quality + ')' + techSuffix;
+    var descParts = [streamTypeLabel, playlistInfo.quality, playlistInfo.badge].concat(playlistInfo.tags);
+    var matchRawTitle = isMovie
+        ? (meta.title + (meta.year ? ' (' + meta.year + ')' : '') + (selectedTitle ? ' ' + selectedTitle : ''))
+        : (meta.title + ' ' + epTag + (selectedTitle ? ' ' + selectedTitle : ''));
+
+    return {
+        _maxPixels: playlistInfo.maxPixels || 0,
+        stream: {
+            name: displayName,
+            title: streamTitle,
+            rawTitle: matchRawTitle.trim(),
+            description: descParts.join(' • '),
+            url: selectedMasterUrl,
+            quality: playlistInfo.quality,
+            isAdaptive: playlistInfo.isAdaptive,
+            streamType: streamTypeLabel,
+            size: '',
+            type: 'm3u8',
+            format: 'hls',
+            container: 'hls',
+            provider: 'net77',
+            server: ott.name,
+            subServer: streamTypeLabel,
+            language: playlistInfo.primaryTag,
+            audio: {
+                isMulti: playlistInfo.primaryTag === 'multi',
+                primary: playlistInfo.primaryTag === 'multi' ? 'Multi' : playlistInfo.primaryTag.toUpperCase(),
+                tag: playlistInfo.primaryTag.toUpperCase(),
+                badge: playlistInfo.badge
+            },
+            hdrType: playlistInfo.hdrType,
+            codec: playlistInfo.codec,
+            audioFormat: playlistInfo.audioFormat,
+            sourceType: 'WEB-DL',
+            tags: playlistInfo.tags,
+            headers: streamHeaders,
+            subtitles: playlistInfo.subs
+        }
+    };
+}
+
 async function searchAndResolveOtt(ott, meta, isMovie, season, episode, cookie, vdrkPromise) {
     try {
-        var rawCookie = decodeURIComponent((cookie || '').replace(/^t_hash_t=/, ''));
+        var sessionState = { cookie: cookie || '' };
+        var rawCookie = decodeURIComponent(sessionState.cookie.replace(/^t_hash_t=/, ''));
         var headers = {
             'Cache-Control': 'no-cache, no-store, must-revalidate',
             'Pragma': 'no-cache',
@@ -586,7 +1175,7 @@ async function searchAndResolveOtt(ott, meta, isMovie, season, episode, cookie, 
             'User-Agent': DEFAULT_HEADERS['User-Agent'],
             'Accept': 'application/json, text/plain, */*',
             'Ott': ott.id,
-            'Cookie': cookie || '',
+            'Cookie': sessionState.cookie,
             'Usertoken': rawCookie,
             'Lastep': '',
             'Referer': VERIFY_BASE + '/'
@@ -594,10 +1183,6 @@ async function searchAndResolveOtt(ott, meta, isMovie, season, episode, cookie, 
 
         var queries = buildSearchQueries(meta.title);
         var metaY = meta.year ? parseInt(meta.year, 10) : 0;
-        var metaLastY = meta.lastYear ? parseInt(meta.lastYear, 10) : 0;
-
-        var playId = null;
-        var selectedTitle = null;
 
         for (var qIdx = 0; qIdx < queries.length; qIdx++) {
             var queryStr = queries[qIdx];
@@ -623,13 +1208,13 @@ async function searchAndResolveOtt(ott, meta, isMovie, season, episode, cookie, 
                 var scored = [];
                 for (var idx = 0; idx < results.length; idx++) {
                     var r = results[idx];
-                    var sc = scoreCandidateTitle(meta.title, meta.year, r.t, isMovie);
+                    var sc = scoreCandidateTitle(meta.title, meta.year, r.t, isMovie, season);
                     if (sc >= 40) scored.push({ item: r, score: sc });
                 }
                 scored.sort(function(a, b) { return b.score - a.score; });
                 if (scored.length === 0) continue;
 
-                var topCandidates = scored.slice(0, 4);
+                var topCandidates = scored.slice(0, 6);
                 var postJsons = await Promise.all(topCandidates.map(function(entry) {
                     return safeFetch(cachedApiBase + '/newtv/post.php?id=' + entry.item.id, { headers: headers }, 2800)
                         .then(function(res) { return res.ok ? res.json() : null; })
@@ -637,7 +1222,7 @@ async function searchAndResolveOtt(ott, meta, isMovie, season, episode, cookie, 
                 }));
 
                 if (isMovie) {
-                    var bestMovie = null;
+                    var movieCandidates = [];
                     for (var c = 0; c < topCandidates.length; c++) {
                         var cand = topCandidates[c].item;
                         var pInfo = postJsons[c];
@@ -650,14 +1235,17 @@ async function searchAndResolveOtt(ott, meta, isMovie, season, episode, cookie, 
                         if (metaY && postYear) {
                             adjScore += (Math.abs(postYear - metaY) <= 2) ? 60 : -120;
                         }
-                        if (adjScore >= 40 && (!bestMovie || adjScore > bestMovie.score)) {
-                            bestMovie = { item: cand, score: adjScore };
+                        if (adjScore >= 40) {
+                            movieCandidates.push({ item: cand, score: adjScore });
                         }
                     }
-                    if (bestMovie) {
-                        playId = bestMovie.item.id;
-                        selectedTitle = bestMovie.item.t;
-                        break;
+                    movieCandidates.sort(function(a, b) { return b.score - a.score; });
+                    for (var mcIdx = 0; mcIdx < movieCandidates.length && mcIdx < 3; mcIdx++) {
+                        var mEntry = movieCandidates[mcIdx];
+                        var mStream = await resolveStreamFromPlayId(
+                            mEntry.item.id, mEntry.item.t, ott, meta, true, season, episode, sessionState, headers, vdrkPromise
+                        );
+                        if (mStream) return mStream;
                     }
                 } else {
                     var showCandidates = [];
@@ -668,262 +1256,30 @@ async function searchAndResolveOtt(ott, meta, isMovie, season, episode, cookie, 
                         var seasons = tPost.season || [];
                         if (tPost.type === 'm' || seasons.length === 0) continue;
 
-                        var showScore = topCandidates[tc].score;
-                        var showYear = parseInt(tPost.year, 10) || 0;
-                        if (metaY && showYear) {
-                            if (Math.abs(showYear - metaY) <= 2) {
-                                showScore += 60;
-                            } else if (!meta.inProduction && metaLastY && Math.abs(showYear - metaLastY) <= 2) {
-                                showScore += 25;
-                            } else {
-                                showScore -= 120;
-                            }
-                        }
+                        var showScore = scoreTvCandidate(tCand, tPost, topCandidates[tc].score, meta, season);
                         if (showScore >= 40) {
                             showCandidates.push({ item: tCand, postJson: tPost, score: showScore });
                         }
                     }
                     showCandidates.sort(function(a, b) { return b.score - a.score; });
 
-                    for (var scIdx = 0; scIdx < showCandidates.length; scIdx++) {
+                    var triedShows = 0;
+                    for (var scIdx = 0; scIdx < showCandidates.length && triedShows < 3; scIdx++) {
                         var showEntry = showCandidates[scIdx];
-                        var seasonsList = showEntry.postJson.season || [];
-
-                        var hasLabeledSeasons = seasonsList.some(function(s) {
-                            return /Season\s*\d+/i.test(s.s || '');
-                        });
-                        var targetSeason = seasonsList.find(function(s) {
-                            var sNumMatch = (s.s || '').match(/Season\s*(\d+)/i);
-                            return sNumMatch && Number(sNumMatch[1]) === season;
-                        });
-                        if (!targetSeason && !hasLabeledSeasons && season >= 1 && season <= seasonsList.length) {
-                            targetSeason = seasonsList[season - 1];
-                        }
-
-                        if (!targetSeason || !targetSeason.id) continue;
-
-                        var targetPage = Math.max(1, Math.floor((episode - 1) / 10) + 1);
-                        var epUrl = cachedApiBase + '/newtv/episodes.php?id=' + targetSeason.id + '&page=' + targetPage;
-                        var epRes = await safeFetch(epUrl, { headers: headers }, 2800);
-                        var epJson = epRes.ok ? await epRes.json() : {};
-                        var epList = epJson.episodes || [];
-
-                        var matchedEp = epList.find(function(e) {
-                            return parseEpisodeNum(e.ep) === episode;
-                        });
-
-                        if (!matchedEp && targetPage > 1 && epList.length === 0) {
-                            var p1Res = await safeFetch(cachedApiBase + '/newtv/episodes.php?id=' + targetSeason.id + '&page=1', { headers: headers }, 2500);
-                            if (p1Res.ok) {
-                                var p1Json = await p1Res.json();
-                                matchedEp = (p1Json.episodes || []).find(function(e) {
-                                    return parseEpisodeNum(e.ep) === episode;
-                                });
-                            }
-                        } else if (!matchedEp && epList.length > 0) {
-                            var lastEpNum = parseEpisodeNum(epList[epList.length - 1].ep);
-                            var firstEpNum = parseEpisodeNum(epList[0].ep);
-                            var altPage = (lastEpNum < episode && epJson.nextPageShow)
-                                ? (targetPage + 1)
-                                : (firstEpNum > episode && targetPage > 1 ? targetPage - 1 : 0);
-                            if (altPage >= 1) {
-                                var altRes = await safeFetch(cachedApiBase + '/newtv/episodes.php?id=' + targetSeason.id + '&page=' + altPage, { headers: headers }, 2500);
-                                if (altRes.ok) {
-                                    var altJson = await altRes.json();
-                                    matchedEp = (altJson.episodes || []).find(function(e) {
-                                        return parseEpisodeNum(e.ep) === episode;
-                                    });
-                                }
-                            }
-                        }
-
+                        var matchedEp = await resolveShowEpisode(showEntry, meta, season, episode, headers);
                         if (matchedEp && matchedEp.id) {
-                            playId = matchedEp.id;
-                            selectedTitle = showEntry.item.t;
-                            break;
+                            triedShows++;
+                            var sStream = await resolveStreamFromPlayId(
+                                matchedEp.id, showEntry.item.t, ott, meta, false, season, episode, sessionState, headers, vdrkPromise
+                            );
+                            if (sStream) return sStream;
                         }
                     }
-                    if (playId) break;
                 }
             } catch (err) {}
         }
 
-        if (!playId) return null;
-
-        var playerUrl = cachedApiBase + '/newtv/player.php?id=' + playId;
-        var pRes = await safeFetch(playerUrl, { headers: headers }, 3000);
-        if (!pRes.ok) return null;
-        var pJson = await pRes.json();
-
-        var isStatusValid = pJson && pJson.status === 'ok' && Boolean(pJson.video_link) && pJson.video_link.indexOf('?in=') >= 0;
-        if (!isStatusValid) {
-            var freshCookie = await getSessionCookie(true);
-            if (freshCookie) {
-                cookie = freshCookie;
-                headers['Cookie'] = freshCookie;
-                headers['Usertoken'] = decodeURIComponent(freshCookie.replace(/^t_hash_t=/, ''));
-                pRes = await safeFetch(playerUrl, { headers: headers }, 2800);
-                if (pRes.ok) pJson = await pRes.json();
-                isStatusValid = pJson && pJson.status === 'ok' && Boolean(pJson.video_link) && pJson.video_link.indexOf('?in=') >= 0;
-            }
-        }
-
-        if (!isStatusValid) return null;
-
-        var effectiveReferer = (pJson.referer && /^https?:\/\//i.test(pJson.referer))
-            ? (pJson.referer.replace(/\/+$/, '') + '/')
-            : (VERIFY_BASE + '/');
-        var streamHeaders = {
-            'User-Agent': DEFAULT_HEADERS['User-Agent'],
-            'Referer': effectiveReferer
-        };
-        if (cookie) streamHeaders['Cookie'] = cookie;
-
-        var masterUrl = resolveRelativeUrl(pJson.video_link, cachedApiBase);
-        var plRes = await safeFetch(masterUrl, { headers: streamHeaders }, 2800);
-        if (!plRes.ok) return null;
-        var plText = await plRes.text();
-        var rawPlaylistInfo = parseMasterPlaylist(plText, masterUrl, streamHeaders, meta.originalLanguage);
-        if (rawPlaylistInfo.isDecoy || !rawPlaylistInfo.firstVariantUrl) return null;
-
-        // Pin the highest-resolution tier when multiple variants exist so players with DEFAULT=YES on 720p do not downgrade
-        var selectedMasterUrl = masterUrl;
-        var playlistInfo = rawPlaylistInfo;
-        if (rawPlaylistInfo.highestTierParam && !/[?&]q=/i.test(masterUrl)) {
-            try {
-                var pinnedUrl = masterUrl + (masterUrl.indexOf('?') >= 0 ? '&' : '?') + 'q=' + encodeURIComponent(rawPlaylistInfo.highestTierParam);
-                var pinnedRes = await safeFetch(pinnedUrl, { headers: streamHeaders }, 2400);
-                if (pinnedRes && pinnedRes.ok) {
-                    var pinnedText = await pinnedRes.text();
-                    var pinnedInfo = parseMasterPlaylist(pinnedText, pinnedUrl, streamHeaders, meta.originalLanguage);
-                    if (!pinnedInfo.isDecoy && pinnedInfo.firstVariantUrl && pinnedInfo.maxPixels >= rawPlaylistInfo.maxPixels) {
-                        selectedMasterUrl = pinnedUrl;
-                        playlistInfo = pinnedInfo;
-                    }
-                }
-            } catch (_) {}
-        }
-
-        // Live health check on highest video variant (+ audio track & first sub in parallel)
-        var finalSubs = playlistInfo.subs || [];
-        var checks = await Promise.all([
-            safeFetch(playlistInfo.firstVariantUrl, { headers: streamHeaders }, 2800).catch(function() { return { ok: false }; }),
-            playlistInfo.firstAudioUrl
-                ? safeFetch(playlistInfo.firstAudioUrl, { headers: streamHeaders }, 2800).catch(function() { return { ok: false }; })
-                : Promise.resolve({ ok: true }),
-            finalSubs.length > 0
-                ? safeFetch(finalSubs[0].url, {
-                    method: 'GET',
-                    headers: Object.assign({ 'Range': 'bytes=0-63' }, streamHeaders)
-                }, 1800).catch(function() { return { ok: false }; })
-                : Promise.resolve(null)
-        ]);
-
-        var aRes = checks[1];
-        if (!aRes || !aRes.ok) return null;
-
-        var vRes = checks[0];
-        var vText = (vRes && vRes.ok) ? await vRes.text() : '';
-        if (!vRes || !vRes.ok || vText.indexOf('#EXTM3U') === -1) {
-            var recovered = false;
-            var fallbackVariants = rawPlaylistInfo.variants || [];
-            for (var vi = 1; vi < fallbackVariants.length && vi < 3; vi++) {
-                var fbVar = fallbackVariants[vi];
-                if (!fbVar || !fbVar.url || fbVar.url === playlistInfo.firstVariantUrl) continue;
-                try {
-                    var fbCheck = await safeFetch(fbVar.url, { headers: streamHeaders }, 2400);
-                    if (!fbCheck || !fbCheck.ok) continue;
-                    var fbText = await fbCheck.text();
-                    if (fbText.indexOf('#EXTM3U') === -1) continue;
-                    if (fbVar.tierParam && !/[?&]q=/i.test(masterUrl)) {
-                        var fbMasterUrl = masterUrl + (masterUrl.indexOf('?') >= 0 ? '&' : '?') + 'q=' + encodeURIComponent(fbVar.tierParam);
-                        var fbMasterRes = await safeFetch(fbMasterUrl, { headers: streamHeaders }, 2200).catch(function() { return null; });
-                        if (fbMasterRes && fbMasterRes.ok) {
-                            var fbInfo = parseMasterPlaylist(await fbMasterRes.text(), fbMasterUrl, streamHeaders, meta.originalLanguage);
-                            if (!fbInfo.isDecoy && fbInfo.firstVariantUrl) {
-                                selectedMasterUrl = fbMasterUrl;
-                                playlistInfo = fbInfo;
-                                recovered = true;
-                                break;
-                            }
-                        }
-                    }
-                    selectedMasterUrl = rawPlaylistInfo.firstAudioUrl ? masterUrl : fbVar.url;
-                    playlistInfo = Object.assign({}, rawPlaylistInfo, {
-                        quality: fbVar.w >= 1800 || fbVar.h >= 900 ? '1080p' : (fbVar.w >= 1200 || fbVar.h >= 650 ? '720p' : '480p'),
-                        isAdaptive: Boolean(rawPlaylistInfo.firstAudioUrl),
-                        maxPixels: fbVar.pixels || 0,
-                        firstVariantUrl: fbVar.url
-                    });
-                    recovered = true;
-                    break;
-                } catch (_) {}
-            }
-            if (!recovered) return null;
-        }
-
-        var subsOk = false;
-        if (finalSubs.length > 0) {
-            var subCheck = checks[2];
-            if (subCheck && subCheck.ok) {
-                var subCt = getHeader(subCheck.headers, 'content-type');
-                if (subCt.toLowerCase().indexOf('text/html') === -1) subsOk = true;
-            }
-        }
-        if (!subsOk) {
-            var externalSubs = await vdrkPromise;
-            finalSubs = Array.isArray(externalSubs) ? externalSubs : [];
-        }
-        playlistInfo.subs = finalSubs;
-
-        var streamTypeLabel = playlistInfo.isAdaptive ? 'Adaptive HLS' : 'HLS';
-        var techSuffix = playlistInfo.tags.length > 0 ? (' [' + playlistInfo.tags.join(' · ') + ']') : '';
-
-        var epTag = !isMovie ? ('S' + (season < 10 ? '0' : '') + season + 'E' + (episode < 10 ? '0' : '') + episode) : '';
-        var streamTitle = isMovie
-            ? (meta.title + (meta.year ? ' (' + meta.year + ')' : '') + ' ' + playlistInfo.badge + ' - Net77 ' + ott.name + ' [' + playlistInfo.quality + ']' + techSuffix)
-            : (meta.title + ' ' + epTag + ' ' + playlistInfo.badge + ' - Net77 ' + ott.name + ' [' + playlistInfo.quality + ']' + techSuffix);
-
-        var displayName = 'Net77 | ' + ott.name + ' › ' + streamTypeLabel + ' • ' + playlistInfo.badge + ' (' + playlistInfo.quality + ')' + techSuffix;
-        var descParts = [streamTypeLabel, playlistInfo.quality, playlistInfo.badge].concat(playlistInfo.tags);
-        var matchRawTitle = isMovie
-            ? (meta.title + (meta.year ? ' (' + meta.year + ')' : '') + (selectedTitle ? ' ' + selectedTitle : ''))
-            : (meta.title + ' ' + epTag + (selectedTitle ? ' ' + selectedTitle : ''));
-
-        return {
-            _maxPixels: playlistInfo.maxPixels || 0,
-            stream: {
-                name: displayName,
-                title: streamTitle,
-                rawTitle: matchRawTitle.trim(),
-                description: descParts.join(' • '),
-                url: selectedMasterUrl,
-                quality: playlistInfo.quality,
-                isAdaptive: playlistInfo.isAdaptive,
-                streamType: streamTypeLabel,
-                size: '',
-                type: 'm3u8',
-                format: 'hls',
-                container: 'hls',
-                provider: 'net77',
-                server: ott.name,
-                subServer: streamTypeLabel,
-                language: playlistInfo.primaryTag,
-                audio: {
-                    isMulti: playlistInfo.primaryTag === 'multi',
-                    primary: playlistInfo.primaryTag === 'multi' ? 'Multi' : playlistInfo.primaryTag.toUpperCase(),
-                    tag: playlistInfo.primaryTag.toUpperCase(),
-                    badge: playlistInfo.badge
-                },
-                hdrType: playlistInfo.hdrType,
-                codec: playlistInfo.codec,
-                audioFormat: playlistInfo.audioFormat,
-                sourceType: 'WEB-DL',
-                tags: playlistInfo.tags,
-                headers: streamHeaders,
-                subtitles: playlistInfo.subs
-            }
-        };
+        return null;
     } catch (e) {
         return null;
     }

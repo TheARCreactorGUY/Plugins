@@ -1,6 +1,6 @@
 {
   "name": "Community-Providers",
-  "version": "3.3.5",
+  "version": "3.3.6",
   "scrapers": [
     {
       "id": "movy",
@@ -89,7 +89,7 @@
       "id": "net77",
       "name": "NetMirror (Net77)",
       "description": "Multi-OTT streaming provider aggregating adaptive master HLS streams from Netflix, Amazon Prime Video, and Disney+ Hotstar with parallel API discovery, multi-resolution playlist inspection, rich audio/HDR tags, and multi-language subtitles",
-      "version": "1.5.1",
+      "version": "1.5.2",
       "author": "Euthopiar Core Team",
       "supportedTypes": [
         "movie",
