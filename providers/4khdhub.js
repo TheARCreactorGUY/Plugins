@@ -252,7 +252,8 @@ async function resolvePixelCloud(pixelUrl) {
                     'Referer': referer
                 },
                 redirect: 'manual'
-            }, 2000);
+            }, 3500);
+            try { if (resp && resp.body && typeof resp.body.cancel === 'function' && resp.status >= 300 && resp.status < 400) resp.body.cancel(); } catch (_) {}
 
             var loc = resp.headers && (resp.headers.get('location') || resp.headers.get('Location'));
             if (!loc) {
@@ -315,7 +316,8 @@ async function analyzeCloudStreamHealth(streamUrl) {
             method: 'GET',
             headers: { 'User-Agent': DEFAULT_HEADERS['User-Agent'], 'Range': 'bytes=0-63' },
             redirect: 'follow'
-        }, 2800);
+        }, 4500);
+        try { if (probeRes && probeRes.body && typeof probeRes.body.cancel === 'function') probeRes.body.cancel(); } catch (_) {}
 
         if (probeRes.status < 200 || probeRes.status >= 400) {
             return { ok: false, size: '', filename: '' };
@@ -354,7 +356,7 @@ async function resolveHubCloud(hubUrl) {
                 'User-Agent': DEFAULT_HEADERS['User-Agent'],
                 'Referer': GREENMOTORS_REFERER
             }
-        }, 2800);
+        }, 4500);
         var text = await res.text();
         var hubMeta = parseSourcePageMeta(text);
 
@@ -371,7 +373,7 @@ async function resolveHubCloud(hubUrl) {
                 'User-Agent': DEFAULT_HEADERS['User-Agent'],
                 'Referer': hubUrl
             }
-        }, 2800);
+        }, 4500);
         var gText = await gRes.text();
         var gxMeta = parseSourcePageMeta(gText);
         var sourceFilename = gxMeta.filename || hubMeta.filename || '';
@@ -461,7 +463,7 @@ async function resolveHubCloud(hubUrl) {
                                 serverName: 'ZipDisk',
                                 displayName: 'ZipDisk',
                                 url: zh,
-                                priority: 3,
+                                priority: 5,
                                 sourceFilename: sourceFilename || health.filename,
                                 sourceSize: health.size || sourceSize,
                                 headers: { 'User-Agent': DEFAULT_HEADERS['User-Agent'] }
@@ -479,7 +481,7 @@ async function resolveHubCloud(hubUrl) {
                                     serverName: 'Pixel Cloud',
                                     displayName: '10Gbps Pixel Cloud',
                                     url: directPixel,
-                                    priority: 4,
+                                    priority: 3,
                                     sourceFilename: sourceFilename || health.filename,
                                     sourceSize: health.size || sourceSize,
                                     headers: { 'User-Agent': DEFAULT_HEADERS['User-Agent'] }
@@ -559,6 +561,19 @@ function stripReleaseMetadata(t) {
         .replace(/\b(?:480p|720p|1080p|2160p|4k|uhd|fhd|hd|sd|dual\s*audio|multi\s*audio|bluray|web-?dl|webrip|hdrip|esub|x264|x265|hevc|season\s*\d+|s\d+)\b[\s\S]*/i, '');
 }
 
+function extractSequelToken(t) {
+    var m = String(t || '').match(/\b(2|3|4|5|6|7|8|9|ii|iii|iv|v|vi|part\s*\d+|part\s*(?:one|two|three|four|five|six)|chapter\s*\d+|chapter\s*(?:one|two|three|four|five))\b/i);
+    if (!m) return null;
+    var tok = m[0].toLowerCase().replace(/\s+/g, '');
+    if (tok === 'two' || tok === 'ii' || tok === 'parttwo' || tok === 'chaptertwo' || tok === 'part2' || tok === 'chapter2') return '2';
+    if (tok === 'three' || tok === 'iii' || tok === 'partthree' || tok === 'chapterthree' || tok === 'part3' || tok === 'chapter3') return '3';
+    if (tok === 'four' || tok === 'iv' || tok === 'partfour' || tok === 'chapterfour' || tok === 'part4' || tok === 'chapter4') return '4';
+    if (tok === 'five' || tok === 'v' || tok === 'partfive' || tok === 'chapterfive' || tok === 'part5' || tok === 'chapter5') return '5';
+    if (tok === 'six' || tok === 'vi' || tok === 'partsix' || tok === 'part6') return '6';
+    if (tok === 'one' || tok === 'partone' || tok === 'chapterone' || tok === 'part1' || tok === 'chapter1') return '1';
+    return tok.replace(/^part|^chapter/, '');
+}
+
 function cleanTitle(t) {
     return String(t || '').toLowerCase().replace(/[^a-z0-9]/g, ' ').replace(/\s+/g, ' ').trim();
 }
@@ -582,11 +597,8 @@ function scoreCandidateTitle(targetTitle, targetYear, candTitle, isMovie, sNum) 
     var candBaseClean = cleanTitle(stripReleaseMetadata(candTitle));
     if (candBaseClean === targetClean) score += 40;
 
-    var sequelRegex = /\b(2|3|4|5|6|7|8|9|ii|iii|iv|v|vi|part\s*\d+|chapter\s*\d+)\b/i;
-    var targetSequelMatch = targetClean.match(sequelRegex);
-    var candSequelMatch = cleanTitle(stripReleaseMetadata(candTitle)).match(sequelRegex);
-    var targetSequel = targetSequelMatch ? targetSequelMatch[0].replace(/\s+/g, '') : null;
-    var candSequel = candSequelMatch ? candSequelMatch[0].replace(/\s+/g, '') : null;
+    var targetSequel = extractSequelToken(targetClean);
+    var candSequel = extractSequelToken(candBaseClean);
 
     if (!targetSequel && candSequel) score -= 80;
     else if (targetSequel && !candSequel) score -= 50;
@@ -626,7 +638,7 @@ function scoreCandidateTitle(targetTitle, targetYear, candTitle, isMovie, sNum) 
 async function search4khdHub(query) {
     try {
         var url = BASE_URL + '/?s=' + encodeURIComponent(query);
-        var res = await safeFetch(url, { headers: DEFAULT_HEADERS }, 3200);
+        var res = await safeFetch(url, { headers: DEFAULT_HEADERS }, 5000);
         if (!res.ok) return [];
         var text = await res.text();
 
@@ -730,11 +742,11 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
     if (scoredResults.length === 0) return [];
 
     var releases = [];
-    var epRegex = new RegExp('(?:S0*' + sNum + '\\s*E0*' + eNum + '|Episode[-_\\s]*0*' + eNum + ')\\b', 'i');
+    var epRegex = new RegExp('(?:S0*' + sNum + '\\s*E0*' + eNum + '|Episode[-_\\s]*0*' + eNum + ')(?:\\b|[_\\s.-]|$)', 'i');
 
     for (var ci = 0; ci < Math.min(2, scoredResults.length) && releases.length === 0; ci++) {
         var matching = scoredResults[ci].cand;
-        var pageRes = await safeFetch(matching.url, { headers: DEFAULT_HEADERS }, 3200);
+        var pageRes = await safeFetch(matching.url, { headers: DEFAULT_HEADERS }, 4800);
         if (!pageRes.ok) continue;
         var html = await pageRes.text();
 

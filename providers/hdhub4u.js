@@ -9,10 +9,10 @@
 /* =========================================================================
    CONFIG BLOCK: If site changes domain, update ONLY the URLs in this block.
    ========================================================================= */
-var BASE_URL = 'https://new17.hdhub4u.cl';
+var BASE_URL = 'https://new18.hdhub4u.cl';
 var BACKUP_URLS = [
+    'https://new18.hdhub4u.cl',
     'https://new17.hdhub4u.cl',
-    'https://new13.hdhub4u.cl',
     'https://hdhub4u.ms',
     'https://hdhub4u.tv'
 ];
@@ -323,18 +323,18 @@ async function getActiveBaseUrl() {
     return cachedBaseUrl;
 }
 
-async function searchTypesense(query, activeBase) {
+async function searchTypesense(query, activeBase, useRelevanceSort) {
     try {
         var cleanQ = query.replace(/[^\w\s]/g, ' ').replace(/\s+/g, ' ').trim();
         var params = 'q=' + encodeURIComponent(cleanQ) +
                      '&query_by=' + encodeURIComponent('post_title,category,stars,director,imdb_id') +
                      '&query_by_weights=' + encodeURIComponent('4,2,2,2,4') +
-                     '&sort_by=' + encodeURIComponent('sort_by_date:desc') +
-                     '&limit=15&highlight_fields=none&use_cache=true&page=1';
+                     (useRelevanceSort ? '' : ('&sort_by=' + encodeURIComponent('sort_by_date:desc'))) +
+                     '&limit=25&highlight_fields=none&use_cache=true&page=1';
 
         var res = await safeFetch(TYPESENSE_SEARCH_URL + '?' + params, {
             headers: { 'User-Agent': USER_AGENT, 'Referer': activeBase + '/search.html?q=' + encodeURIComponent(cleanQ), 'Origin': activeBase }
-        }, 2800);
+        }, 4500);
         if (!res.ok) return [];
         var data = await res.json();
         if (!data || !Array.isArray(data.hits)) return [];
@@ -427,7 +427,7 @@ async function resolveHubCdnUrl(hubCdnUrl) {
     try {
         var res = await safeFetch(hubCdnUrl, {
             headers: { 'User-Agent': USER_AGENT, 'Referer': GREENMOTORS_REFERER }
-        }, 2800);
+        }, 4500);
         if (!res.ok) return [];
         var html = await res.text();
         var rMatch = html.match(/reurl\s*=\s*["']([^"']+)["']/i) ||
@@ -570,7 +570,8 @@ async function analyzeCloudStreamHealth(streamUrl) {
             method: 'GET',
             headers: { 'User-Agent': USER_AGENT, 'Range': 'bytes=0-63' },
             redirect: 'follow'
-        }, 2800);
+        }, 4500);
+        try { if (probeRes && probeRes.body && typeof probeRes.body.cancel === 'function') probeRes.body.cancel(); } catch (_) {}
 
         if (probeRes.status < 200 || probeRes.status >= 400) {
             return { ok: false, size: '', filename: '' };
@@ -612,7 +613,8 @@ async function resolvePixelCloud(pixelUrl) {
             var resp = await safeFetch(curUrl, {
                 headers: { 'User-Agent': USER_AGENT, 'Referer': referer },
                 redirect: 'manual'
-            }, 2200);
+            }, 3500);
+            try { if (resp && resp.body && typeof resp.body.cancel === 'function' && resp.status >= 300 && resp.status < 400) resp.body.cancel(); } catch (_) {}
             var loc = resp.headers && (resp.headers.get('location') || resp.headers.get('Location'));
             if (!loc) break;
             if (loc.indexOf('?link=') >= 0) return decodeURIComponent(loc.split('?link=')[1]);
@@ -630,7 +632,7 @@ async function resolveHubCloud(hubUrl, activeBase) {
         var pageHtml = '';
         var res = await safeFetch(hubUrl, {
             headers: { 'User-Agent': USER_AGENT, 'Referer': activeBase + '/' }
-        }, 2800);
+        }, 4500);
         if (res.ok) {
             var txt = await res.text();
             if (txt && txt.indexOf('Just a moment...') === -1 && txt.indexOf('challenges.cloudflare.com') === -1) pageHtml = txt;
@@ -647,7 +649,7 @@ async function resolveHubCloud(hubUrl, activeBase) {
         var gText = '';
         if (gx) {
             try {
-                var gRes = await safeFetch(gx[0], { headers: { 'User-Agent': USER_AGENT, 'Referer': hubUrl } }, 2800);
+                var gRes = await safeFetch(gx[0], { headers: { 'User-Agent': USER_AGENT, 'Referer': hubUrl } }, 4500);
                 if (gRes.ok) gText = await gRes.text();
             } catch (_) {}
         }
@@ -727,7 +729,7 @@ async function resolveHubCloud(hubUrl, activeBase) {
                     asyncTasks.push(analyzeCloudStreamHealth(h).then(function(health) {
                         if (health && health.ok) {
                             servers.push({
-                                serverName: 'ZipDisk', displayName: 'ZipDisk', url: h, priority: 3,
+                                serverName: 'ZipDisk', displayName: 'ZipDisk', url: h, priority: 5,
                                 sourceFilename: sourceFilename || health.filename, sourceSize: health.size || sourceSize,
                                 headers: { 'User-Agent': USER_AGENT }
                             });
@@ -741,7 +743,7 @@ async function resolveHubCloud(hubUrl, activeBase) {
                             var health = await analyzeCloudStreamHealth(directPixel);
                             if (health && health.ok) {
                                 servers.push({
-                                    serverName: '10Gbps Pixel Cloud', displayName: 'Pixel Cloud (Google CDN)', url: directPixel, priority: 4,
+                                    serverName: '10Gbps Pixel Cloud', displayName: 'Pixel Cloud (Google CDN)', url: directPixel, priority: 3,
                                     sourceFilename: sourceFilename || health.filename, sourceSize: health.size || sourceSize,
                                     headers: { 'User-Agent': USER_AGENT }
                                 });
@@ -825,7 +827,7 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
     if (meta.imdbId && /^tt\d+$/i.test(meta.imdbId)) searchQueries.push(meta.imdbId);
 
     var searchBatches = await Promise.all(searchQueries.map(function(sq) {
-        return searchTypesense(sq, activeBase).catch(function() { return []; });
+        return searchTypesense(sq, activeBase, true).catch(function() { return []; });
     }));
     var candidates = [];
     var seenCandUrls = {};
@@ -925,7 +927,7 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
 
     var postHtml = '';
     try {
-        var postRes = await safeFetch(targetUrl, { headers: { 'User-Agent': USER_AGENT, 'Referer': activeBase + '/' } }, 3200);
+        var postRes = await safeFetch(targetUrl, { headers: { 'User-Agent': USER_AGENT, 'Referer': activeBase + '/' } }, 4800);
         if (postRes.ok) postHtml = await postRes.text();
     } catch (_) {}
     if (!postHtml || /cf-turnstile|challenges\.cloudflare\.com|Just a moment\.\.\./i.test(postHtml)) return [];

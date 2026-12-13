@@ -9,7 +9,8 @@
 /* =========================================================================
    CONFIG BLOCK: If site changes domain, update ONLY the URLs in this block.
    ========================================================================= */
-var BASE_URL = 'https://7movies.ws';
+var BASE_URL = 'https://7movies.mn';
+var FALLBACK_BASE_URLS = ['https://7movies.mn', 'https://7movies.ws'];
 var DOWNLOADS_API = BASE_URL + '/api/downloads';
 var VIDBOLT_BASE = 'https://vidbolt.xyz';
 var PUNKFLIX_BASE = 'https://punkflix.net';
@@ -297,7 +298,8 @@ async function analyzeCloudStreamHealth(streamUrl) {
             method: 'GET',
             headers: { 'User-Agent': USER_AGENT, 'Range': 'bytes=0-63' },
             redirect: 'follow'
-        }, 2800);
+        }, 4500);
+        try { if (res && res.body && typeof res.body.cancel === 'function') res.body.cancel(); } catch (_) {}
         if (res.status < 200 || res.status >= 400) return false;
         var ct = (res.headers && (res.headers.get('content-type') || res.headers.get('Content-Type'))) || '';
         if (ct.toLowerCase().indexOf('text/') >= 0 || ct.toLowerCase().indexOf('application/json') >= 0) return false;
@@ -310,13 +312,25 @@ async function analyzeCloudStreamHealth(streamUrl) {
 async function query7MoviesDownloads(tmdbId, mediaType, season, episode, meta) {
     var streams = [];
     try {
-        var qUrl = mediaType === 'movie'
-            ? (DOWNLOADS_API + '?type=movie&id=' + encodeURIComponent(tmdbId))
-            : (DOWNLOADS_API + '?type=tv&id=' + encodeURIComponent(tmdbId) + '&season=' + (season || 1) + '&episode=' + (episode || 1));
+        var tail = mediaType === 'movie'
+            ? ('/api/downloads?type=movie&id=' + encodeURIComponent(tmdbId))
+            : ('/api/downloads?type=tv&id=' + encodeURIComponent(tmdbId) + '&season=' + (season || 1) + '&episode=' + (episode || 1));
 
-        var res = await fetchWithTimeout(qUrl, { headers: DEFAULT_HEADERS }, 3500);
-        if (!res.ok) return streams;
-        var data = await res.json();
+        var data = null;
+        var activeBase = BASE_URL;
+        for (var b = 0; b < FALLBACK_BASE_URLS.length; b++) {
+            var candBase = FALLBACK_BASE_URLS[b];
+            try {
+                var res = await fetchWithTimeout(candBase + tail, {
+                    headers: { 'User-Agent': USER_AGENT, 'Referer': candBase + '/', 'Origin': candBase }
+                }, 5500);
+                if (res && res.ok) {
+                    data = await res.json();
+                    activeBase = candBase;
+                    break;
+                }
+            } catch (_) {}
+        }
         var rows = Array.isArray(data && data.rows) ? data.rows : [];
         if (rows.length === 0) return streams;
 
@@ -348,8 +362,8 @@ async function query7MoviesDownloads(tmdbId, mediaType, season, episode, meta) {
         var titlePrefix = buildTitlePrefix(mediaType, meta, season, episode);
         var resolvePromises = selected.map(async function(item) {
             try {
-                var fileRes = await fetchWithTimeout(BASE_URL + '/api/downloads/file?t=' + encodeURIComponent(item.row.token), {
-                    headers: DEFAULT_HEADERS,
+                var fileRes = await fetchWithTimeout(activeBase + '/api/downloads/file?t=' + encodeURIComponent(item.row.token), {
+                    headers: { 'User-Agent': USER_AGENT, 'Referer': activeBase + '/', 'Origin': activeBase },
                     redirect: 'manual'
                 }, 5500);
 
@@ -443,7 +457,7 @@ async function queryVidbolt(tmdbId, mediaType, season, episode, meta) {
         try {
             var res = await fetchWithTimeout(VIDBOLT_BASE + '/api/resolve?' + queryPath + '&only=' + srv, {
                 headers: headers
-            }, 2300);
+            }, 2000);
             if (!res.ok) return;
             var data = await res.json();
             var streamObj = data && data.stream;
@@ -534,7 +548,7 @@ async function queryPunkflix(tmdbId, mediaType, season, episode, meta) {
             ? (PUNKFLIX_BASE + '/movie/' + tmdbId + '.json')
             : (PUNKFLIX_BASE + '/tv/' + tmdbId + '/' + (season || 1) + '/' + (episode || 1) + '.json');
 
-        var res = await fetchWithTimeout(url, { headers: headers }, 2300);
+        var res = await fetchWithTimeout(url, { headers: headers }, 7500);
         if (!res.ok) return { streams: streams, subtitles: subtitles };
         var data = await res.json();
         if (!data) return { streams: streams, subtitles: subtitles };
@@ -543,38 +557,132 @@ async function queryPunkflix(tmdbId, mediaType, season, episode, meta) {
             for (var j = 0; j < data.subtitles.length; j++) {
                 var sub = data.subtitles[j];
                 if (sub && sub.url) {
-                    var sLabel = sub.label || sub.lang || 'English';
-                    subtitles.push({ url: sub.url, language: sLabel, lang: sLabel, name: sLabel, headers: headers });
+                    var sInfo = getLanguageInfo(sub.language || sub.lang || 'en');
+                    var sLabel = sub.title ? (sInfo.name + ' (' + sub.title + ')') : (sub.label || sInfo.name);
+                    subtitles.push({ url: sub.url, language: sInfo.name, lang: sInfo.name, name: sLabel, headers: headers });
                 }
             }
         }
 
-        var list = Array.isArray(data.streams) ? data.streams : (Array.isArray(data.sources) ? data.sources : []);
-        var titlePrefix = buildTitlePrefix(mediaType, meta, season, episode);
-        var seen = new Set();
+        var isMulti = false;
+        var audioLang = null;
+        var multiTokens = [];
+        if (Array.isArray(data.audio) && data.audio.length > 1) {
+            isMulti = true;
+            var distinctSet = new Set();
+            for (var aIdx = 0; aIdx < data.audio.length; aIdx++) {
+                var l = data.audio[aIdx] && data.audio[aIdx].language;
+                if (l && l !== 'und') distinctSet.add(getLanguageInfo(l).tag);
+            }
+            multiTokens = Array.from(distinctSet);
+        } else if (Array.isArray(data.audio) && data.audio.length === 1) {
+            var aud = data.audio[0];
+            if (aud && aud.language && aud.language !== 'und') audioLang = aud.language;
+        }
 
+        var langInfo, tagString;
+        if (isMulti) {
+            langInfo = { name: 'Multi', tag: 'MULTI', code: 'multi' };
+            tagString = multiTokens.length > 0 ? ('[MULTI] [' + multiTokens.join(' · ') + ']') : '[MULTI]';
+        } else if (audioLang) {
+            langInfo = getLanguageInfo(audioLang);
+            tagString = '[' + langInfo.tag + ']';
+        } else {
+            langInfo = getLanguageInfo(meta.originalLanguage);
+            tagString = '[' + langInfo.tag + ']';
+        }
+
+        var titlePrefix = buildTitlePrefix(mediaType, meta, season, episode);
+        var rawQuality = (data.quality && data.quality.resolution) ? data.quality.resolution : '1080p';
+        var qualityLabel = normalizeQualityLabel(rawQuality);
+        var techText = [data.filename, data.title, data.quality && data.quality.source, data.video && data.video.codec, data.video && data.video.hdr].filter(Boolean).join(' ');
+        var tech = extractMediaTags(techText);
+        var techSuffix = tech.tags.length > 0 ? (' [' + tech.tags.join(' · ') + ']') : '';
+
+        var seen = new Set();
+        if (data.stream && data.stream.hls && !seen.has(data.stream.hls)) {
+            seen.add(data.stream.hls);
+            streams.push({
+                name: '7Movies | Cinezo › Jennifer • ' + langInfo.name + ' ' + tagString + ' (' + qualityLabel + ')' + techSuffix,
+                title: titlePrefix + ' ' + tagString + ' - 7Movies Cinezo Jennifer [' + qualityLabel + ']' + techSuffix,
+                rawTitle: data.filename || (titlePrefix + ' ' + qualityLabel + ' ' + tagString),
+                description: ['Adaptive HLS', qualityLabel, langInfo.name].concat(tech.tags).join(' • '),
+                url: data.stream.hls,
+                quality: qualityLabel,
+                isAdaptive: true,
+                streamType: 'Adaptive HLS',
+                size: mediaType === 'movie' ? '2.0 GB' : '750 MB',
+                type: 'm3u8',
+                format: 'hls',
+                container: 'hls',
+                provider: '7movies',
+                server: 'Cinezo',
+                subServer: 'Jennifer',
+                language: langInfo.code,
+                audio: { isMulti: isMulti, primary: langInfo.name, tag: langInfo.tag, badge: tagString },
+                hdrType: tech.hdrType,
+                codec: tech.codec,
+                audioFormat: tech.audioFormat,
+                sourceType: tech.sourceType,
+                tags: tech.tags,
+                headers: headers
+            });
+        }
+
+        var directFileUrl = (data.stream && (data.stream.remux || data.stream.original || data.stream.direct)) || data.directUrl || '';
+        if (directFileUrl && !seen.has(directFileUrl)) {
+            seen.add(directFileUrl);
+            var isMkvFile = String(data.container || '').toLowerCase() === 'mkv' || directFileUrl.toLowerCase().indexOf('.mkv') >= 0;
+            streams.push({
+                name: '7Movies | Cinezo › Direct • ' + langInfo.name + ' ' + tagString + ' (' + qualityLabel + ')' + techSuffix,
+                title: titlePrefix + ' ' + tagString + ' - 7Movies Cinezo Direct [' + qualityLabel + ']' + techSuffix,
+                rawTitle: data.filename || (titlePrefix + ' ' + qualityLabel + ' ' + tagString),
+                description: [isMkvFile ? 'Direct MKV' : 'Direct MP4', qualityLabel, langInfo.name].concat(tech.tags).join(' • '),
+                url: directFileUrl,
+                quality: qualityLabel,
+                isAdaptive: false,
+                streamType: isMkvFile ? 'Direct MKV' : 'Direct MP4',
+                size: mediaType === 'movie' ? '2.2 GB' : '850 MB',
+                type: isMkvFile ? 'mkv' : 'mp4',
+                format: isMkvFile ? 'mkv' : 'mp4',
+                container: isMkvFile ? 'mkv' : 'mp4',
+                provider: '7movies',
+                server: 'Cinezo',
+                subServer: 'Direct',
+                language: langInfo.code,
+                audio: { isMulti: isMulti, primary: langInfo.name, tag: langInfo.tag, badge: tagString },
+                hdrType: tech.hdrType,
+                codec: tech.codec,
+                audioFormat: tech.audioFormat,
+                sourceType: tech.sourceType,
+                tags: tech.tags,
+                headers: headers
+            });
+        }
+
+        var list = Array.isArray(data.streams) ? data.streams : (Array.isArray(data.sources) ? data.sources : []);
         for (var i = 0; i < list.length; i++) {
             var item = list[i];
             if (!item || !item.url || seen.has(item.url)) continue;
             seen.add(item.url);
 
-            var langInfo = item.language ? getLanguageInfo(item.language) : getLanguageInfo(meta.originalLanguage);
-            var qualityLabel = normalizeQualityLabel(item.quality || item.resolution || '1080p');
+            var lInfo = item.language ? getLanguageInfo(item.language) : getLanguageInfo(meta.originalLanguage);
+            var qLbl = normalizeQualityLabel(item.quality || item.resolution || '1080p');
             var srv = item.server || item.label || 'Cinezo';
             var subServerLabel = String(srv);
             var isHls = item.type === 'hls' || item.url.indexOf('.m3u8') >= 0;
-            var isAdaptive = isHls && (qualityLabel === 'Auto' || item.url.toLowerCase().indexOf('master') >= 0);
+            var isAdaptive = isHls && (qLbl === 'Auto' || item.url.toLowerCase().indexOf('master') >= 0);
             var streamTypeLabel = isAdaptive ? 'Adaptive HLS' : (isHls ? 'HLS' : 'Direct MP4');
-            var tech = extractMediaTags([item.quality, item.label, item.title, item.url].filter(Boolean).join(' '));
-            var techSuffix = tech.tags.length > 0 ? (' [' + tech.tags.join(' · ') + ']') : '';
+            var iTech = extractMediaTags([item.quality, item.label, item.title, item.url].filter(Boolean).join(' '));
+            var iTechSuffix = iTech.tags.length > 0 ? (' [' + iTech.tags.join(' · ') + ']') : '';
 
             streams.push({
-                name: '7Movies | Cinezo › ' + subServerLabel + ' • ' + langInfo.name + ' [' + langInfo.tag + '] (' + qualityLabel + ')' + techSuffix,
-                title: titlePrefix + ' [' + langInfo.tag + '] - 7Movies Cinezo ' + subServerLabel + ' [' + qualityLabel + ']' + techSuffix,
-                rawTitle: titlePrefix + ' ' + qualityLabel + ' [' + langInfo.tag + ']',
-                description: [streamTypeLabel, qualityLabel, langInfo.name].concat(tech.tags).join(' • '),
+                name: '7Movies | Cinezo › ' + subServerLabel + ' • ' + lInfo.name + ' [' + lInfo.tag + '] (' + qLbl + ')' + iTechSuffix,
+                title: titlePrefix + ' [' + lInfo.tag + '] - 7Movies Cinezo ' + subServerLabel + ' [' + qLbl + ']' + iTechSuffix,
+                rawTitle: titlePrefix + ' ' + qLbl + ' [' + lInfo.tag + ']',
+                description: [streamTypeLabel, qLbl, lInfo.name].concat(iTech.tags).join(' • '),
                 url: item.url,
-                quality: qualityLabel,
+                quality: qLbl,
                 isAdaptive: isAdaptive,
                 streamType: streamTypeLabel,
                 size: item.size || (mediaType === 'movie' ? '1.8 GB' : '650 MB'),
@@ -584,18 +692,13 @@ async function queryPunkflix(tmdbId, mediaType, season, episode, meta) {
                 provider: '7movies',
                 server: 'Cinezo',
                 subServer: subServerLabel,
-                language: langInfo.code,
-                audio: {
-                    isMulti: langInfo.code === 'multi',
-                    primary: langInfo.name,
-                    tag: langInfo.tag,
-                    badge: '[' + langInfo.tag + ']'
-                },
-                hdrType: tech.hdrType,
-                codec: tech.codec,
-                audioFormat: tech.audioFormat,
-                sourceType: tech.sourceType,
-                tags: tech.tags,
+                language: lInfo.code,
+                audio: { isMulti: lInfo.code === 'multi', primary: lInfo.name, tag: lInfo.tag, badge: '[' + lInfo.tag + ']' },
+                hdrType: iTech.hdrType,
+                codec: iTech.codec,
+                audioFormat: iTech.audioFormat,
+                sourceType: iTech.sourceType,
+                tags: iTech.tags,
                 headers: headers
             });
         }
@@ -640,7 +743,7 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
         var results = await Promise.allSettled([
             query7MoviesDownloads(tmdbId, mediaType, season, episode, meta),
             queryVidbolt(tmdbId, mediaType, season, episode, meta),
-            Promise.resolve({ streams: [], subtitles: [] }),
+            queryPunkflix(tmdbId, mediaType, season, episode, meta),
             preSubsPromise
         ]);
 

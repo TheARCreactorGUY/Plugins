@@ -9,8 +9,9 @@
 /* =========================================================================
    CONFIG BLOCK: If site changes domain, update ONLY the URLs in this block.
    ========================================================================= */
-var BASE_URL = 'https://vegamovies23.co.in';
+var BASE_URL = 'https://vegamovies29.co.in';
 var BACKUP_URLS = [
+    'https://vegamovies29.co.in',
     'https://vegamovies23.co.in',
     'https://1vegamovies.shop',
     'https://veqamovies.mobi'
@@ -57,6 +58,19 @@ function pad(num, size) {
     var s = String(num);
     while (s.length < (size || 2)) s = '0' + s;
     return s;
+}
+
+function extractSequelToken(t) {
+    var m = String(t || '').match(/\b(2|3|4|5|6|7|8|9|ii|iii|iv|v|vi|part\s*\d+|part\s*(?:one|two|three|four|five|six)|chapter\s*\d+|chapter\s*(?:one|two|three|four|five))\b/i);
+    if (!m) return null;
+    var tok = m[0].toLowerCase().replace(/\s+/g, '');
+    if (tok === 'two' || tok === 'ii' || tok === 'parttwo' || tok === 'chaptertwo' || tok === 'part2' || tok === 'chapter2') return '2';
+    if (tok === 'three' || tok === 'iii' || tok === 'partthree' || tok === 'chapterthree' || tok === 'part3' || tok === 'chapter3') return '3';
+    if (tok === 'four' || tok === 'iv' || tok === 'partfour' || tok === 'chapterfour' || tok === 'part4' || tok === 'chapter4') return '4';
+    if (tok === 'five' || tok === 'v' || tok === 'partfive' || tok === 'chapterfive' || tok === 'part5' || tok === 'chapter5') return '5';
+    if (tok === 'six' || tok === 'vi' || tok === 'partsix' || tok === 'part6') return '6';
+    if (tok === 'one' || tok === 'partone' || tok === 'chapterone' || tok === 'part1' || tok === 'chapter1') return '1';
+    return tok.replace(/^part|^chapter/, '');
 }
 
 function cleanTitle(t) {
@@ -226,15 +240,16 @@ async function analyzeCloudStreamHealth(streamUrl) {
             method: isWorkersDev ? 'HEAD' : 'GET',
             headers: reqHeaders,
             redirect: 'follow'
-        }, 2800);
+        }, 4500);
 
         if (isWorkersDev && (probeRes.status === 405 || probeRes.status === 501)) {
             probeRes = await safeFetch(streamUrl, {
                 method: 'GET',
                 headers: { 'User-Agent': USER_AGENT, 'Range': 'bytes=0-63' },
                 redirect: 'follow'
-            }, 2800);
+            }, 4500);
         }
+        try { if (probeRes && probeRes.body && typeof probeRes.body.cancel === 'function') probeRes.body.cancel(); } catch (_) {}
 
         if (probeRes.status < 200 || probeRes.status >= 400) {
             return false;
@@ -376,7 +391,7 @@ async function resolveHubCloud(hubUrl) {
 
 async function resolveFastDlOne(fastDlUrl) {
     try {
-        var pageRes = await safeFetch(fastDlUrl, { headers: { 'User-Agent': USER_AGENT, 'Referer': BASE_URL + '/' } }, 3000);
+        var pageRes = await safeFetch(fastDlUrl, { headers: { 'User-Agent': USER_AGENT, 'Referer': BASE_URL + '/' } }, 4500);
         var setCookie = pageRes.headers && (pageRes.headers.get('set-cookie') || '');
         var cookieHeader = setCookie ? setCookie.split(',').map(function(c) { return c.split(';')[0].trim(); }).filter(Boolean).join('; ') : '';
         var pageHtml = await pageRes.text();
@@ -394,7 +409,8 @@ async function resolveFastDlOne(fastDlUrl) {
         var dlHeaders = { 'User-Agent': USER_AGENT, 'Referer': fastDlUrl };
         if (cookieHeader) dlHeaders['Cookie'] = cookieHeader;
 
-        var dlRes = await safeFetch(target, { headers: dlHeaders, redirect: 'manual' }, 3000);
+        var dlRes = await safeFetch(target, { headers: dlHeaders, redirect: 'manual' }, 4500);
+        try { if (dlRes && dlRes.body && typeof dlRes.body.cancel === 'function') dlRes.body.cancel(); } catch (_) {}
         var cdnUrl = dlRes.headers && (dlRes.headers.get('location') || dlRes.headers.get('Location'));
         if (cdnUrl && cdnUrl.indexOf('http') === 0) {
             return (await analyzeCloudStreamHealth(cdnUrl)) ? cdnUrl : null;
@@ -407,7 +423,7 @@ async function resolveFastDlOne(fastDlUrl) {
             return s;
         };
         var prepHeaders = Object.assign({}, dlHeaders, { 'Accept': 'application/json' });
-        var prepRes = await safeFetch(target + prepSep + 'prepare=1&hash=' + randHex(24) + '&cfs=' + randHex(16), { headers: prepHeaders }, 3000);
+        var prepRes = await safeFetch(target + prepSep + 'prepare=1&hash=' + randHex(24) + '&cfs=' + randHex(16), { headers: prepHeaders }, 4500);
         if (prepRes && prepRes.ok) {
             try {
                 var prepData = await prepRes.json();
@@ -424,7 +440,7 @@ async function resolveNexdrive(nexdriveUrl, isMovie, seasonNum, episodeNum) {
     try {
         var html = '';
         try {
-            var res = await safeFetch(nexdriveUrl, { headers: { 'User-Agent': USER_AGENT, 'Referer': BASE_URL + '/' } }, 3000);
+            var res = await safeFetch(nexdriveUrl, { headers: { 'User-Agent': USER_AGENT, 'Referer': BASE_URL + '/' } }, 4500);
             if (res.ok) html = await res.text();
         } catch (_) {}
 
@@ -473,42 +489,42 @@ function hasRelevantVegamoviesResult(results, query) {
 async function searchVegamoviesOnBase(currentBase, query) {
     try {
         var normBase = String(currentBase || '').replace(/\/+$/, '');
-        var postBody = 'do=search&subaction=search&story=' + encodeURIComponent(query) + '&titleonly=3';
         var html = '';
 
-        var postRes = await safeFetch(normBase + '/index.php?do=search', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': USER_AGENT, 'Referer': normBase + '/' },
-            body: postBody,
-            redirect: 'manual'
-        }, 3200);
+        var getDleRes = await safeFetch(normBase + '/index.php?do=search&subaction=search&story=' + encodeURIComponent(query), {
+            headers: { 'User-Agent': USER_AGENT, 'Referer': normBase + '/' }
+        }, 4200);
+        if (getDleRes && getDleRes.ok) html = await getDleRes.text();
 
-        if (postRes && postRes.status >= 300 && postRes.status < 400) {
-            var loc = postRes.headers && (postRes.headers.get('location') || postRes.headers.get('Location'));
-            if (loc) {
-                var redirOriginMatch = loc.match(/^(https?:\/\/[^\/]+)/i);
-                var redirBase = redirOriginMatch ? redirOriginMatch[1] : normBase;
-                postRes = await safeFetch(redirBase + '/index.php?do=search', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': USER_AGENT, 'Referer': redirBase + '/' },
-                    body: postBody
-                }, 3200);
-                normBase = redirBase;
+        if (!html || html.indexOf('<article') === -1) {
+            var postBody = 'do=search&subaction=search&story=' + encodeURIComponent(query) + '&titleonly=3';
+            var postRes = await safeFetch(normBase + '/index.php?do=search', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': USER_AGENT, 'Referer': normBase + '/' },
+                body: postBody,
+                redirect: 'manual'
+            }, 3500);
+            if (postRes && postRes.status >= 300 && postRes.status < 400) {
+                var loc = postRes.headers && (postRes.headers.get('location') || postRes.headers.get('Location'));
+                if (loc) {
+                    var redirOriginMatch = loc.match(/^(https?:\/\/[^\/]+)/i);
+                    var redirBase = redirOriginMatch ? redirOriginMatch[1] : normBase;
+                    postRes = await safeFetch(redirBase + '/index.php?do=search', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': USER_AGENT, 'Referer': redirBase + '/' },
+                        body: postBody
+                    }, 3500);
+                    normBase = redirBase;
+                }
             }
+            if (postRes && postRes.ok) html = await postRes.text();
         }
 
-        if (postRes && postRes.ok) html = await postRes.text();
         if (!html || html.indexOf('<article') === -1) {
-            var getDleRes = await safeFetch(normBase + '/index.php?do=search&subaction=search&story=' + encodeURIComponent(query), {
+            var wpRes = await safeFetch(normBase + '/?s=' + encodeURIComponent(query), {
                 headers: { 'User-Agent': USER_AGENT, 'Referer': normBase + '/' }
-            }, 3000);
-            if (getDleRes && getDleRes.ok) html = await getDleRes.text();
-        }
-        if (!html || html.indexOf('<article') === -1) {
-            var getRes = await safeFetch(normBase + '/?s=' + encodeURIComponent(query), {
-                headers: { 'User-Agent': USER_AGENT, 'Referer': normBase + '/' }
-            }, 3000);
-            if (getRes && getRes.ok) html = await getRes.text();
+            }, 3500);
+            if (wpRes && wpRes.ok) html = await wpRes.text();
         }
 
         var articles = (html || '').match(/<article[\s\S]*?<\/article>/gi) || [];
@@ -675,15 +691,12 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
         score += matchedWords * 10;
         if (candClean.indexOf(targetClean) >= 0) score += 30;
 
-        var sequelRegex = /\b(2|3|4|5|6|7|8|9|ii|iii|iv|v|vi|part\s*\d+|chapter\s*\d+)\b/i;
-        var targetSequelMatch = targetClean.match(sequelRegex);
-        var candSequelMatch = cleanTitle(stripReleaseMetadata(candTitle)).match(sequelRegex);
-        var targetSequel = targetSequelMatch ? targetSequelMatch[0].replace(/\s+/g, '') : null;
-        var candSequel = candSequelMatch ? candSequelMatch[0].replace(/\s+/g, '') : null;
+        var targetSequel = extractSequelToken(targetClean);
+        var candSequel = extractSequelToken(cleanTitle(stripReleaseMetadata(candTitle)));
 
-        if (!targetSequel && candSequel) score -= 80;
-        else if (targetSequel && !candSequel) score -= 50;
-        else if (targetSequel && candSequel && targetSequel !== candSequel) score -= 80;
+        if (!targetSequel && candSequel) score -= 200;
+        else if (targetSequel && !candSequel) score -= 80;
+        else if (targetSequel && candSequel && targetSequel !== candSequel) score -= 200;
 
         if (isMovie) {
             if (meta.year) {
@@ -691,11 +704,14 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
                 var candYearMatches = candTitle.match(/\b(19\d\d|20\d\d)\b/g);
                 if (candYearMatches && candYearMatches.length > 0) {
                     var hasYearMatch = candYearMatches.some(function(yStr) { return Math.abs(parseInt(yStr, 10) - metaY) <= 1; });
-                    score += hasYearMatch ? 50 : -80;
+                    score += hasYearMatch ? 50 : -200;
+                } else if (metaY < 2005) {
+                    score -= 40;
                 }
             }
-            if (/season\s*\d+|complete\s*series|s\d{1,2}e\d{1,2}/i.test(candTitle)) score -= 100;
+            if (/season\s*\d+|complete\s*series|s\d{1,2}e\d{1,2}/i.test(candTitle)) score -= 200;
         } else {
+            if (/\b(?:movie|film|el\s+camino)\b/i.test(candTitle) && !/\b(?:movie|film|el\s+camino)\b/i.test(meta.title || '')) score -= 200;
             var rangeMatch = candTitle.match(/season\s*0*(\d+)\s*(?:-|to)\s*0*(\d+)/i) ||
                              candTitle.match(/s0*(\d+)\s*(?:-|to)\s*s?0*(\d+)/i);
             var singleMatch = candTitle.match(/season\s*0*(\d+)/i) || candTitle.match(/s0*(\d+)/i);
@@ -726,8 +742,8 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
             if (candWords.indexOf(targetWords[0]) > 0) score -= 50;
         }
 
-        var spinoffRegex = /\b(?:the\s+challenge|in\s+conversation|making\s+of|behind\s+the\s+scenes|theatrical\s*preview|preview|trailer|teaser|recap|explained|special)\b/i;
-        if (spinoffRegex.test(candTitle) && !spinoffRegex.test(meta.title || '')) score -= 150;
+        var spinoffRegex = /\b(?:el\s+camino|tales\s+from|spin-?off|aftershow|the\s+challenge|in\s+conversation|making\s+of|behind\s+the\s+scenes|theatrical\s*preview|preview|trailer|teaser|recap|explained|special)\b/i;
+        if (spinoffRegex.test(candTitle) && !spinoffRegex.test(meta.title || '')) score -= 200;
 
         if (score >= 40) scoredCandidates.push({ cand: cand, score: score });
     }
@@ -738,7 +754,7 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
 
     var postHtml = '';
     try {
-        var postRes = await safeFetch(selected.url, { headers: DEFAULT_HEADERS }, 3000);
+        var postRes = await safeFetch(selected.url, { headers: DEFAULT_HEADERS }, 4500);
         if (postRes.ok) postHtml = await postRes.text();
     } catch (_) {}
     if (!postHtml || /cf-turnstile|challenges\.cloudflare\.com|Just a moment\.\.\./i.test(postHtml)) return [];

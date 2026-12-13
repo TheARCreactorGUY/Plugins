@@ -9,41 +9,20 @@
 /* =========================================================================
    CONFIG BLOCK: If site changes domain, update ONLY the URLs in this block.
    ========================================================================= */
-var BASE_URL = 'https://net77.cc';
-var VERIFY_BASE = 'https://net52.cc';
+var BASE_URL = 'https://net11.cc';
+var VERIFY_BASE = 'https://net89.cc';
+var VERIFY_BASES = ['https://net89.cc', 'https://net52.cc'];
 var VERIFY_URL = VERIFY_BASE + '/verify.php';
 var DEFAULT_API_BASE = 'https://tv.imgcdn.kim';
 var SUB_VDRK_URL = 'https://sub.vdrk.site/v2';
 var TMDB_PROXY_URL = 'https://db.wecollege.net/3';
 var API_DISCOVERY_HOSTS = [
-    'https://mobiledetects.com',
-    'https://mobiledetect.app',
-    'https://mobidetect.art',
-    'https://mobidetect.cc',
-    'https://mobidetect.live',
-    'https://mobidetect.vip',
-    'https://mobidetect.xyz',
-    'https://mobidetect.ink',
-    'https://mobidetect.pro',
-    'https://mobidetect.store',
-    'https://mobidetect.shop',
-    'https://mobidetect.site',
-    'https://mobidetect.space',
-    'https://mobidetect.wiki',
-    'https://mobidetect.click',
-    'https://mobidetects.cc',
-    'https://mobidetects.art',
-    'https://mobidetects.top',
-    'https://mobidetects.xyz',
-    'https://mobidetects.ink',
-    'https://mobidetects.live',
-    'https://mobidetects.store',
-    'https://mobidetects.info'
+    'https://mobiledetects.com'
 ];
 /* ========================================================================= */
 
 var DEFAULT_HEADERS = {
-    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:136.0) Gecko/20100101 Firefox/136.0',
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
     'Accept': 'application/json, text/plain, */*',
     'Referer': VERIFY_BASE + '/'
 };
@@ -57,6 +36,7 @@ var OTT_PLATFORMS = [
 var cachedCookie = null;
 var cachedCookieExpiry = 0;
 var cachedApiBase = DEFAULT_API_BASE;
+var activeVerifyBase = VERIFY_BASE;
 
 function safeFetch(url, options, timeoutMs) {
     timeoutMs = timeoutMs || 3200;
@@ -177,38 +157,60 @@ async function refreshApiBase() {
     return cachedApiBase;
 }
 
+async function postVerifyWithRedirect(startVerifyUrl, formBody) {
+    var curUrl = startVerifyUrl;
+    for (var hop = 0; hop < 3; hop++) {
+        var mOrigin = curUrl.match(/^(https?:\/\/[^\/]+)/i);
+        var curBase = mOrigin ? mOrigin[1] : VERIFY_BASE;
+        var res = await safeFetch(curUrl, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/x-www-form-urlencoded',
+                'Origin': curBase,
+                'Referer': curBase + '/verify2',
+                'User-Agent': DEFAULT_HEADERS['User-Agent']
+            },
+            body: formBody,
+            redirect: 'manual'
+        }, 5500);
+
+        var setCookie = getHeader(res.headers, 'set-cookie');
+        if (setCookie && setCookie.indexOf('t_hash_t=') >= 0) {
+            var m = setCookie.match(/t_hash_t=([^;]+)/);
+            if (m) {
+                activeVerifyBase = curBase;
+                return 't_hash_t=' + m[1];
+            }
+        }
+
+        var loc = getHeader(res.headers, 'location');
+        if (loc && /verify\.php/i.test(loc) && res.status >= 300 && res.status < 400) {
+            curUrl = resolveRelativeUrl(loc, curUrl);
+            continue;
+        }
+        break;
+    }
+    return null;
+}
+
 async function getSessionCookie(forceRefresh) {
     if (!forceRefresh && cachedCookie && Date.now() < cachedCookieExpiry) {
         return cachedCookie;
     }
 
-    for (var attempt = 0; attempt < 2; attempt++) {
+    var uuid = generateUUID();
+    var formBody = 'g-recaptcha-response=' + encodeURIComponent(uuid);
+    for (var bIdx = 0; bIdx < VERIFY_BASES.length; bIdx++) {
+        var vUrl = VERIFY_BASES[bIdx] + '/verify.php';
         try {
-            var uuid = generateUUID();
-            var formBody = 'g-recaptcha-response=' + encodeURIComponent(uuid);
-            var res = await safeFetch(VERIFY_URL, {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/x-www-form-urlencoded',
-                    'Origin': VERIFY_BASE,
-                    'Referer': VERIFY_BASE + '/verify2',
-                    'User-Agent': DEFAULT_HEADERS['User-Agent']
-                },
-                body: formBody,
-                redirect: 'manual'
-            }, 4000);
-
-            var setCookie = getHeader(res.headers, 'set-cookie');
-            if (setCookie && setCookie.indexOf('t_hash_t=') >= 0) {
-                var m = setCookie.match(/t_hash_t=([^;]+)/);
-                if (m) {
-                    cachedCookie = 't_hash_t=' + m[1];
-                    cachedCookieExpiry = Date.now() + 24 * 3600 * 1000;
-                    return cachedCookie;
-                }
+            var cookieVal = await postVerifyWithRedirect(vUrl, formBody);
+            if (cookieVal) {
+                cachedCookie = cookieVal;
+                cachedCookieExpiry = Date.now() + 24 * 3600 * 1000;
+                return cachedCookie;
             }
         } catch (e) {
-            if (attempt === 1) {
+            if (bIdx === VERIFY_BASES.length - 1) {
                 console.error('[Net77] Session cookie verification error:', e.message);
             }
         }
@@ -308,7 +310,7 @@ function parseMasterPlaylist(m3u8Text, baseUrl, streamHeaders, fallbackOrigLang)
             var langMatch = line.match(/LANGUAGE="([^"]+)"/);
             var chMatch = line.match(/CHANNELS="([^"]+)"/);
             var audioUriMatch = line.match(/URI="([^"]+)"/);
-            if (audioUriMatch && !firstAudioUrl) {
+            if (audioUriMatch && !firstAudioUrl && !/^https?:\/\/\//i.test(audioUriMatch[1])) {
                 firstAudioUrl = resolveRelativeUrl(audioUriMatch[1], baseUrl);
             }
             var name = nameMatch ? nameMatch[1].replace(/^(?:\[\d+\]|\d+\.)\s*/, '').trim() : '';
@@ -1009,7 +1011,7 @@ async function resolveStreamFromPlayId(playId, selectedTitle, ott, meta, isMovie
 
     var effectiveReferer = (pJson.referer && /^https?:\/\//i.test(pJson.referer))
         ? (pJson.referer.replace(/\/+$/, '') + '/')
-        : (VERIFY_BASE + '/');
+        : (activeVerifyBase + '/');
     var streamHeaders = {
         'User-Agent': DEFAULT_HEADERS['User-Agent'],
         'Referer': effectiveReferer
@@ -1017,7 +1019,7 @@ async function resolveStreamFromPlayId(playId, selectedTitle, ott, meta, isMovie
     if (sessionState.cookie) streamHeaders['Cookie'] = sessionState.cookie;
 
     var masterUrl = resolveRelativeUrl(pJson.video_link, cachedApiBase);
-    var plRes = await safeFetch(masterUrl, { headers: streamHeaders }, 2800);
+    var plRes = await safeFetch(masterUrl, { headers: streamHeaders }, 4000);
     if (!plRes.ok) return null;
     var plText = await plRes.text();
     var rawPlaylistInfo = parseMasterPlaylist(plText, masterUrl, streamHeaders, meta.originalLanguage);
@@ -1178,7 +1180,7 @@ async function searchAndResolveOtt(ott, meta, isMovie, season, episode, cookie, 
             'Cookie': sessionState.cookie,
             'Usertoken': rawCookie,
             'Lastep': '',
-            'Referer': VERIFY_BASE + '/'
+            'Referer': activeVerifyBase + '/'
         };
 
         var queries = buildSearchQueries(meta.title);
@@ -1190,7 +1192,7 @@ async function searchAndResolveOtt(ott, meta, isMovie, season, episode, cookie, 
             try {
                 var sRes = null;
                 try {
-                    sRes = await safeFetch(searchUrl, { headers: headers }, 3000);
+                    sRes = await safeFetch(searchUrl, { headers: headers }, 4200);
                 } catch (_) {
                     sRes = null;
                 }

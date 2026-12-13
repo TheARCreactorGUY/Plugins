@@ -71,6 +71,40 @@ function stripReleaseMetadata(t) {
         .replace(/\b(?:480p|720p|1080p|2160p|4k|uhd|fhd|hd|sd|dual\s*audio|multi\s*audio|bluray|web-?dl|webrip|hdrip|esub|x264|x265|hevc|season\s*\d+|s\d+)\b[\s\S]*/i, '');
 }
 
+function extractSequelToken(t) {
+    var m = String(t || '').match(/\b(2|3|4|5|6|7|8|9|ii|iii|iv|v|vi|part\s*\d+|part\s*(?:one|two|three|four|five|six)|chapter\s*\d+|chapter\s*(?:one|two|three|four|five))\b/i);
+    if (!m) return null;
+    var tok = m[0].toLowerCase().replace(/\s+/g, '');
+    if (tok === 'two' || tok === 'ii' || tok === 'parttwo' || tok === 'chaptertwo' || tok === 'part2' || tok === 'chapter2') return '2';
+    if (tok === 'three' || tok === 'iii' || tok === 'partthree' || tok === 'chapterthree' || tok === 'part3' || tok === 'chapter3') return '3';
+    if (tok === 'four' || tok === 'iv' || tok === 'partfour' || tok === 'chapterfour' || tok === 'part4' || tok === 'chapter4') return '4';
+    if (tok === 'five' || tok === 'v' || tok === 'partfive' || tok === 'chapterfive' || tok === 'part5' || tok === 'chapter5') return '5';
+    if (tok === 'six' || tok === 'vi' || tok === 'partsix' || tok === 'part6') return '6';
+    if (tok === 'one' || tok === 'partone' || tok === 'chapterone' || tok === 'part1' || tok === 'chapter1') return '1';
+    return tok.replace(/^part|^chapter/, '');
+}
+
+function cleanSliceContext(rawSlice) {
+    var s = String(rawSlice || '');
+    var firstCloseA = s.search(/<\/a>/i);
+    var firstOpenA = s.search(/<a\b/i);
+    if (firstCloseA >= 0 && (firstOpenA === -1 || firstCloseA < firstOpenA)) {
+        s = s.slice(firstCloseA + 4);
+    }
+    return s
+        .replace(/^[^<]*>/, ' ')
+        .replace(/<a\b[^>]*>[\s\S]*?<\/a>/gi, ' ')
+        .replace(/<a\b[^>]*$/i, ' ')
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/<[^>]*$/, ' ')
+        .replace(/&amp;/gi, '&')
+        .replace(/&#0?39;/gi, "'")
+        .replace(/&quot;/gi, '"')
+        .replace(/\bDownload\s*\(G-?Drive\)/gi, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+}
+
 function cleanTitle(t) {
     return String(t || '').toLowerCase().replace(/[^a-z0-9]/g, ' ').replace(/\s+/g, ' ').trim();
 }
@@ -192,11 +226,8 @@ function calculatePostScore(targetTitle, targetYear, itemTitle, isMovie, sNum) {
     if (cleanItem === cleanTarget) score += 45;
     else if (cleanItem.indexOf(cleanTarget) === 0) score += 20;
 
-    var sequelRegex = /\b(2|3|4|5|6|7|8|9|ii|iii|iv|v|vi|part\s*\d+|chapter\s*\d+)\b/i;
-    var targetSequelMatch = cleanTarget.match(sequelRegex);
-    var candSequelMatch = cleanItem.match(sequelRegex);
-    var targetSequel = targetSequelMatch ? targetSequelMatch[0].replace(/\s+/g, '') : null;
-    var candSequel = candSequelMatch ? candSequelMatch[0].replace(/\s+/g, '') : null;
+    var targetSequel = extractSequelToken(cleanTarget);
+    var candSequel = extractSequelToken(cleanItem);
 
     if (!targetSequel && candSequel) score -= 80;
     else if (targetSequel && !candSequel) score -= 50;
@@ -252,7 +283,7 @@ function parseSearchHtml(html, title, year, isMovie, sNum) {
 
 async function fetchSearchBase(base, query) {
     var url = base + '/?s=' + encodeURIComponent(query);
-    var resp = await safeFetch(url, { headers: { 'User-Agent': USER_AGENT, 'Referer': base + '/' } }, 3500);
+    var resp = await safeFetch(url, { headers: { 'User-Agent': USER_AGENT, 'Referer': base + '/' } }, 4500);
     if (!resp.ok) throw new Error('HTTP ' + resp.status);
     var html = await resp.text();
     if (!html || html.indexOf('Just a moment...') >= 0) throw new Error('CF challenge');
@@ -351,7 +382,8 @@ async function analyzeCloudStreamHealth(streamUrl) {
             method: 'GET',
             headers: { 'User-Agent': USER_AGENT, 'Range': 'bytes=0-63' },
             redirect: 'follow'
-        }, 3000);
+        }, 4500);
+        try { if (probeRes && probeRes.body && typeof probeRes.body.cancel === 'function') probeRes.body.cancel(); } catch (_) {}
 
         if (probeRes.status < 200 || probeRes.status >= 400) {
             return false;
@@ -400,7 +432,13 @@ async function resolveDriveSeed(driveSeedRUrl) {
                       html6.match(/href=['"](https:\/\/[^'"]*cdn\.video-[^'"]+)['"]/i) ||
                       html6.match(/href=['"](https:\/\/[^'"]*googleusercontent\.com\/[^'"]+)['"]/i);
     if (!instantMatch) throw new Error('Instant Download link not found');
-    var instantUrl = instantMatch[1];
+    return { instantUrl: instantMatch[1], fileUrl: fileUrl };
+}
+
+async function resolveDriveSeedMedia(seedInfo) {
+    if (!seedInfo || !seedInfo.instantUrl) throw new Error('Instant Download link not found');
+    var instantUrl = seedInfo.instantUrl;
+    var fileUrl = seedInfo.fileUrl;
 
     if (instantUrl.indexOf('googleusercontent.com') !== -1) {
         if (await analyzeCloudStreamHealth(instantUrl)) return instantUrl;
@@ -447,9 +485,15 @@ function extractMovieLinks(html, postTitle) {
         if (lowerText.indexOf('g-drive') === -1 && lowerText.indexOf('download') === -1) continue;
 
         var idx = m.index;
-        var context = html.slice(Math.max(0, idx - 450), idx).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+        var rawSlice = html.slice(Math.max(0, idx - 450), idx);
+        var lastAnchorEnd = rawSlice.lastIndexOf('</a>');
+        if (lastAnchorEnd >= 0 && idx - (Math.max(0, idx - 450) + lastAnchorEnd + 4) > 25) {
+            rawSlice = rawSlice.slice(lastAnchorEnd + 4);
+        }
+        var context = cleanSliceContext(rawSlice);
+        if (!context || context.length < 4) context = postTitle;
         var combined = context + ' ' + postTitle;
-        var quality = parseQuality(context);
+        var quality = parseQuality(context + ' ' + linkText);
         var audio = parseAudio(combined);
         var tech = extractMediaTags(combined);
         var sizeMatch = context.match(/\[\s*([0-9.]+\s*[MG]B)\s*\]/i) || context.match(/(\d+(?:\.\d+)?\s*(?:GB|MB))/i);
@@ -525,9 +569,16 @@ function extractTvLinks(fullHtml, seasonNum, episodeNum, postTitle) {
         var isBatch = /\b(batch|zip|pack)\b/i.test(lowerLink);
         if (!isBatch && epRegex.test(lowerLink)) {
             var idx = m.index;
-            var context = targetSlice.slice(Math.max(0, idx - 450), idx).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+            // Walk back enough to skip preceding episode button clusters (<a ...>Episode N</a>)
+            // and locate the release tier header above this episode group cleanly.
+            var wideSlice = targetSlice.slice(Math.max(0, idx - 6000), idx);
+            var hrCut = wideSlice.lastIndexOf('<hr');
+            if (hrCut >= 0) wideSlice = wideSlice.slice(hrCut);
+            var cleanedBlocks = cleanSliceContext(wideSlice);
+            var context = cleanedBlocks.length > 260 ? cleanedBlocks.slice(-260).replace(/^\S*\s+/, '') : cleanedBlocks;
+            if (!context || context.length < 4) context = postTitle;
             var combined = context + ' ' + postTitle;
-            var quality = parseQuality(context);
+            var quality = parseQuality(context + ' ' + linkText);
             var audio = parseAudio(combined);
             var tech = extractMediaTags(combined);
             var sizeMatch = context.match(/\[\s*([0-9.]+\s*[MG]B(?:\/E)?)\s*\]/i) || context.match(/(\d+(?:\.\d+)?\s*(?:GB|MB))/i);
@@ -595,9 +646,11 @@ async function queryVdrkSubtitles(tmdbId, isMovie, sNum, eNum) {
 
 async function resolveCandidateToStream(c, post, meta, isMovie, sNum, eNum, externalSubs, enqueueDriveSeed) {
     var driveSeedRUrl = await resolveNaukriAdda(c.url);
-    var streamUrl = await enqueueDriveSeed(function() {
+    var seedInfo = await enqueueDriveSeed(function() {
         return resolveDriveSeed(driveSeedRUrl);
     });
+    if (!seedInfo) return null;
+    var streamUrl = await resolveDriveSeedMedia(seedInfo);
     if (!streamUrl) return null;
 
     var tech = c.tech || extractMediaTags(post.title);
@@ -669,7 +722,7 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
         var externalSubs = searchAndSubs[1];
         if (!post) return [];
 
-        var postResp = await safeFetch(post.url, { headers: DEFAULT_HEADERS }, 3500);
+        var postResp = await safeFetch(post.url, { headers: DEFAULT_HEADERS }, 4500);
         if (!postResp.ok) return [];
         var postHtml = await postResp.text();
 

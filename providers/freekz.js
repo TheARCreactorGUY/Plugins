@@ -256,12 +256,16 @@ function extractSequelToken(cleaned) {
     return tok.replace(/^part|^chapter/, '');
 }
 
-function selectNativeCandidates(items, targetTitle, targetYear, isTv, season) {
+function selectNativeCandidates(items, targetTitle, targetYear, isTv, season, originalLanguage) {
     if (!items || items.length === 0) return [];
     var cleanTarget = cleanTitle(targetTitle);
     var targetWords = cleanTarget.split(' ').filter(function(w) { return w.length > 1; });
     var targetSeq = extractSequelToken(cleanTarget);
     var metaY = targetYear ? parseInt(String(targetYear), 10) : 0;
+    var origLang = String(originalLanguage || '').toLowerCase();
+    var targetWordRegexes = targetWords.map(function(w) {
+        return new RegExp('(?:^|\\b)' + w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?:\\b|$)', 'i');
+    });
 
     var scoredOriginal = [];
     var scoredDubbed = [];
@@ -277,7 +281,7 @@ function selectNativeCandidates(items, targetTitle, targetYear, isTv, season) {
         if (isTv) {
             if (itemType === 2) score += 400;
             else if (itemType === 1) score -= 500;
-            else if (itemType === 6) score -= 800;
+            else if (itemType === 6) continue;
 
             if (season) {
                 var sNum = Number(season);
@@ -297,7 +301,7 @@ function selectNativeCandidates(items, targetTitle, targetYear, isTv, season) {
         } else {
             if (itemType === 1) score += 400;
             else if (itemType === 2) score -= 500;
-            else if (itemType === 6) score -= 800;
+            else if (itemType === 6) continue;
 
             if (metaY && item.releaseDate) {
                 var itemY = parseInt(String(item.releaseDate).substring(0, 4), 10);
@@ -310,24 +314,30 @@ function selectNativeCandidates(items, targetTitle, targetYear, isTv, season) {
         }
 
         var candSeq = extractSequelToken(strippedItemClean);
-        if (targetSeq && candSeq && targetSeq !== candSeq) score -= 700;
-        else if (targetSeq && !candSeq && targetSeq !== '1') score -= 650;
-        else if (!targetSeq && candSeq && candSeq !== '1') score -= 650;
+        if (targetSeq && candSeq && targetSeq !== candSeq) continue;
+        if (targetSeq && !candSeq && targetSeq !== '1') continue;
+        if (!targetSeq && candSeq && candSeq !== '1') continue;
 
         var titleCmp = strippedItemClean || itemClean;
+        var extraWordsPenalty = 0;
         if (titleCmp === cleanTarget) {
-            score += 550;
+            score += 650;
         } else if (titleCmp.indexOf(cleanTarget) === 0) {
             score += 320;
         } else {
             var matched = 0;
-            for (var w = 0; w < targetWords.length; w++) {
-                if (titleCmp.indexOf(targetWords[w]) >= 0) matched++;
+            for (var w = 0; w < targetWordRegexes.length; w++) {
+                if (targetWordRegexes[w].test(titleCmp)) matched++;
             }
             if (targetWords.length > 0 && matched / targetWords.length >= 0.6) {
                 score += matched * 60;
+                var candWordCount = titleCmp.split(' ').filter(Boolean).length;
+                if (candWordCount > targetWords.length + 1) {
+                    extraWordsPenalty = Math.min(320, (candWordCount - targetWords.length) * 60);
+                    score -= extraWordsPenalty;
+                }
             } else {
-                score -= 300;
+                continue;
             }
         }
 
@@ -335,7 +345,9 @@ function selectNativeCandidates(items, targetTitle, targetYear, isTv, season) {
         if (score <= 0) continue;
 
         var dubText = (item.title || '') + ' ' + (item.corner || '');
-        if (/hindi|dub|tamil|telugu|malayalam|kannada|bengali|marathi|punjabi|multi|dual|latino|spanish|french|arabic|russian/i.test(dubText)) {
+        var isNativeIndicExact = (origLang === 'hi' || origLang === 'ta' || origLang === 'te' || origLang === 'ml' || origLang === 'kn' || origLang === 'bn' || origLang === 'mr' || origLang === 'pa') &&
+                                 titleCmp === cleanTarget;
+        if (!isNativeIndicExact && /hindi|dub|tamil|telugu|malayalam|kannada|bengali|marathi|punjabi|multi|dual|latino|spanish|french|arabic|russian/i.test(dubText)) {
             scoredDubbed.push({ item: item, score: score });
         } else {
             scoredOriginal.push({ item: item, score: score });
@@ -346,12 +358,20 @@ function selectNativeCandidates(items, targetTitle, targetYear, isTv, season) {
     scoredDubbed.sort(function(a, b) { return b.score - a.score; });
 
     var selected = [];
-    if (scoredOriginal.length > 0) selected.push(scoredOriginal[0].item);
-    if (scoredDubbed.length > 0) {
-        var dubCand = scoredDubbed[0].item;
-        var dubClean = cleanTitle(stripFreekzTags(dubCand.title));
-        if (dubClean === cleanTarget || dubClean.indexOf(cleanTarget) === 0 || selected.length === 0) {
-            selected.push(dubCand);
+    if (scoredOriginal.length > 0 && scoredDubbed.length > 0 && scoredDubbed[0].score > scoredOriginal[0].score + 180) {
+        selected.push(scoredDubbed[0].item);
+        var origCleanTop = cleanTitle(stripFreekzTags(scoredOriginal[0].item.title));
+        if (origCleanTop === cleanTarget) {
+            selected.push(scoredOriginal[0].item);
+        }
+    } else {
+        if (scoredOriginal.length > 0) selected.push(scoredOriginal[0].item);
+        if (scoredDubbed.length > 0) {
+            var dubCand = scoredDubbed[0].item;
+            var dubClean = cleanTitle(stripFreekzTags(dubCand.title));
+            if (dubClean === cleanTarget || dubClean.indexOf(cleanTarget) === 0 || selected.length === 0) {
+                selected.push(dubCand);
+            }
         }
     }
     return selected;
@@ -800,12 +820,12 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
             try {
                 var searchQ = mediaTitle.replace(/[^\w\s]/g, ' ').replace(/\s+/g, ' ').trim();
                 var items = await searchNativeSubjects(searchQ);
-                var cands = selectNativeCandidates(items, mediaTitle, releaseYear, !isMovie, sNum);
+                var cands = selectNativeCandidates(items, mediaTitle, releaseYear, !isMovie, sNum, originalLanguage);
                 if (cands.length === 0 && searchQ.indexOf(' ') >= 0) {
                     var firstWord = searchQ.split(' ')[0];
                     if (firstWord && firstWord.length > 3) {
                         items = await searchNativeSubjects(firstWord);
-                        cands = selectNativeCandidates(items, mediaTitle, releaseYear, !isMovie, sNum);
+                        cands = selectNativeCandidates(items, mediaTitle, releaseYear, !isMovie, sNum, originalLanguage);
                     }
                 }
                 var candResults = await Promise.all(cands.map(function(c) {

@@ -160,7 +160,7 @@ async function fetchSeed(tmdbId, forceRefresh) {
             });
             var res = await fetchWithTimeout(STREAM_API_URL + '/seed?mediaId=' + encodeURIComponent(tmdbId), {
                 headers: headers
-            }, 2800);
+            }, 5000);
             if (!res.ok) {
                 throw new Error('Failed to obtain seed: HTTP ' + res.status);
             }
@@ -283,7 +283,7 @@ async function resolveMetadata(tmdbId, mediaType, extraArgs) {
     var totalSeasons = extraArgs.totalSeasons || '';
     var origLang = extraArgs.originalLanguage || extraArgs.original_language || '';
 
-    if (!title || !year || !origLang || (!imdbId && mediaType !== 'movie')) {
+    if (!title || !year || (!imdbId && mediaType !== 'movie')) {
         try {
             var tmdbType = mediaType === 'movie' ? 'movie' : 'tv';
             var metaRes = await fetchWithTimeout(TMDB_PROXY_URL + '/' + tmdbType + '/' + tmdbId, {
@@ -363,13 +363,13 @@ async function queryServer(server, params, tmdbId, seed, timeoutMs) {
         var url = STREAM_API_URL + '/' + server.endpoint + '/sources?' + sp.toString();
         var fetchOptions = { headers: Object.assign({}, DEFAULT_HEADERS) };
 
-        var res = await fetchWithTimeout(url, fetchOptions, timeoutMs || 2500);
+        var res = await fetchWithTimeout(url, fetchOptions, timeoutMs || 4200);
 
         if (res.status === 401) {
             var freshSeed = await fetchSeed(tmdbId, true);
             sp.set('seed', freshSeed);
             var retryUrl = STREAM_API_URL + '/' + server.endpoint + '/sources?' + sp.toString();
-            res = await fetchWithTimeout(retryUrl, fetchOptions, 2200);
+            res = await fetchWithTimeout(retryUrl, fetchOptions, 3500);
             seed = freshSeed;
         }
 
@@ -529,13 +529,14 @@ function resolveRelativeUrl(rel, base) {
     try { return new URL(rel, base).toString(); } catch (_) { return rel; }
 }
 
-function firstPlaylistEntry(text) {
+function extractPlaylistEntries(text) {
     var lines = String(text || '').split(/\r?\n/);
+    var entries = [];
     for (var i = 0; i < lines.length; i++) {
         var line = lines[i].trim();
-        if (line && line.charAt(0) !== '#') return line;
+        if (line && line.charAt(0) !== '#') entries.push(line);
     }
-    return null;
+    return entries;
 }
 
 async function isMovyStreamPlayable(st) {
@@ -543,36 +544,50 @@ async function isMovyStreamPlayable(st) {
         var hdrs = Object.assign({}, st.headers || {});
         if (st.format !== 'hls') {
             hdrs['Range'] = 'bytes=0-63';
-            var mp4Res = await fetchWithTimeout(st.url, { headers: hdrs }, 2200);
+            var mp4Res = await fetchWithTimeout(st.url, { headers: hdrs }, 3500);
+            try { if (mp4Res && mp4Res.body && typeof mp4Res.body.cancel === 'function') mp4Res.body.cancel(); } catch (_) {}
             if (mp4Res.status < 200 || mp4Res.status >= 400) return false;
             var mp4Ct = (mp4Res.headers.get('content-type') || '').toLowerCase();
             return mp4Ct.indexOf('text/html') === -1;
         }
 
-        var plRes = await fetchWithTimeout(st.url, { headers: hdrs }, 2200);
+        var plRes = await fetchWithTimeout(st.url, { headers: hdrs }, 3500);
         if (plRes.status < 200 || plRes.status >= 400) return false;
         var plText = await plRes.text();
         if (plText.indexOf('#EXTM3U') === -1) return false;
 
-        var nextRel = firstPlaylistEntry(plText);
-        if (!nextRel) return false;
-        var nextUrl = resolveRelativeUrl(nextRel, plRes.url || st.url);
+        var entries = extractPlaylistEntries(plText);
+        if (entries.length === 0) return false;
+        var baseUrl = plRes.url || st.url;
+        var segEntries = entries;
 
         if (plText.indexOf('#EXT-X-STREAM-INF') >= 0) {
-            var varRes = await fetchWithTimeout(nextUrl, { headers: hdrs }, 2000);
+            var varUrl = resolveRelativeUrl(entries[0], baseUrl);
+            var varRes = await fetchWithTimeout(varUrl, { headers: hdrs }, 3200);
             if (varRes.status < 200 || varRes.status >= 400) return false;
             var varText = await varRes.text();
             if (varText.indexOf('#EXTM3U') === -1) return false;
-            var segRel = firstPlaylistEntry(varText);
-            if (!segRel) return false;
-            nextUrl = resolveRelativeUrl(segRel, varRes.url || nextUrl);
+            segEntries = extractPlaylistEntries(varText);
+            if (segEntries.length === 0) return false;
+            baseUrl = varRes.url || varUrl;
+        }
+
+        var checkUrls = [resolveRelativeUrl(segEntries[0], baseUrl)];
+        if (segEntries.length > 2) {
+            checkUrls.push(resolveRelativeUrl(segEntries[Math.floor(segEntries.length / 2)], baseUrl));
         }
 
         var segHdrs = Object.assign({}, hdrs, { 'Range': 'bytes=0-63' });
-        var segRes = await fetchWithTimeout(nextUrl, { headers: segHdrs }, 2000);
-        if (segRes.status < 200 || segRes.status >= 400) return false;
-        var segCt = (segRes.headers.get('content-type') || '').toLowerCase();
-        if (segCt.indexOf('text/html') >= 0) return false;
+        var segChecks = await Promise.all(checkUrls.map(async function(su) {
+            var sr = await fetchWithTimeout(su, { headers: segHdrs }, 3200);
+            try { if (sr && sr.body && typeof sr.body.cancel === 'function') sr.body.cancel(); } catch (_) {}
+            if (sr.status < 200 || sr.status >= 400) return false;
+            var sCt = (sr.headers.get('content-type') || '').toLowerCase();
+            return sCt.indexOf('text/html') === -1;
+        }));
+        for (var c = 0; c < segChecks.length; c++) {
+            if (!segChecks[c]) return false;
+        }
         return true;
     } catch (_) {
         return false;
@@ -612,9 +627,36 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
             params.episode = episode != null ? Number(episode) : 1;
         }
 
-        var serverResults = await Promise.all(
-            SERVERS.map(function(srv) { return queryServer(srv, params, tmdbId, seed, 2500); })
-        );
+        var serverResults = await new Promise(function(resolve) {
+            var collected = [];
+            var completed = 0;
+            var settledAll = false;
+            var graceTimer = null;
+            function finishNow() {
+                if (settledAll) return;
+                settledAll = true;
+                if (graceTimer) clearTimeout(graceTimer);
+                resolve(collected);
+            }
+            SERVERS.forEach(function(srv) {
+                queryServer(srv, params, tmdbId, seed, 4000).then(function(r) {
+                    if (settledAll) return;
+                    completed++;
+                    if (r && ((r.streams && r.streams.length > 0) || (r.subtitles && r.subtitles.length > 0))) {
+                        collected.push(r);
+                        if (!graceTimer && collected.length >= 2) {
+                            graceTimer = setTimeout(finishNow, 1200);
+                        }
+                    }
+                    if (completed >= SERVERS.length) finishNow();
+                }, function() {
+                    if (settledAll) return;
+                    completed++;
+                    if (completed >= SERVERS.length) finishNow();
+                });
+            });
+            setTimeout(finishNow, 4200);
+        });
 
         var allStreams = [];
         var seenUrls = {};

@@ -1,12 +1,12 @@
 {
   "name": "Community-Providers",
-  "version": "3.3.6",
+  "version": "3.4.1",
   "scrapers": [
     {
       "id": "movy",
       "name": "Movy",
       "description": "High-speed 14-server streaming provider for movies, TV shows, and anime powered by movy.sx (Miami, Boise, Atlanta, Phoenix, Vegas, Reno, Oakland, Seattle, Portland, Austin, Munich, Paris, Delhi, Cancun) with Server/Subserver metadata, Adaptive HLS detection, live segment verification, and cross-server subtitle aggregation",
-      "version": "1.5.0",
+      "version": "1.7.0",
       "author": "Euthopiar Core Team",
       "supportedTypes": [
         "movie",
@@ -33,8 +33,8 @@
     {
       "id": "bingr",
       "name": "Bingr",
-      "description": "High-speed multi-source streaming provider for movies, TV shows, and anime aggregated from active Vidbolt endpoints with Server/Subserver tags, Adaptive HLS vs Direct classification, ISO audio normalization, and WebVTT subtitles",
-      "version": "1.5.0",
+      "description": "High-speed multi-source streaming provider for movies, TV shows, and anime aggregated from bingr.st native HLS and Cinezo/Punkflix/Vidbolt endpoints with Server/Subserver tags, Adaptive HLS vs Direct classification, ISO audio normalization, and WebVTT subtitles",
+      "version": "1.6.0",
       "author": "Euthopiar Core Team",
       "supportedTypes": [
         "movie",
@@ -48,7 +48,7 @@
         "m3u8",
         "mp4"
       ],
-      "logo": "https://bingr.one/favicon.ico",
+      "logo": "https://bingr.st/favicon.ico",
       "contentLanguage": [
         "en",
         "ja",
@@ -60,7 +60,7 @@
       "id": "4khdhub",
       "name": "4KHDHub",
       "description": "Native high-speed direct stream provider for Movies, TV Shows, Webseries, and Anime aggregated from 4khdhub.one featuring health-checked FSL R2, 10Gbps Pixel Cloud, ZipDisk, and Pixeldrain servers with source-accurate HDR/SDR/HEVC/size tagging and subtitle aggregation",
-      "version": "1.7.0",
+      "version": "1.9.0",
       "author": "Euthopiar Core Team",
       "supportedTypes": [
         "movie",
@@ -89,7 +89,7 @@
       "id": "net77",
       "name": "NetMirror (Net77)",
       "description": "Multi-OTT streaming provider aggregating adaptive master HLS streams from Netflix, Amazon Prime Video, and Disney+ Hotstar with parallel API discovery, multi-resolution playlist inspection, rich audio/HDR tags, and multi-language subtitles",
-      "version": "1.5.2",
+      "version": "1.6.0",
       "author": "Euthopiar Core Team",
       "supportedTypes": [
         "movie",
@@ -102,7 +102,7 @@
       "formats": [
         "m3u8"
       ],
-      "logo": "https://net77.cc/favicon.ico",
+      "logo": "https://net11.cc/favicon.ico",
       "contentLanguage": [
         "en",
         "hi",
@@ -119,7 +119,7 @@
       "id": "uhdmovies",
       "name": "UHDMovies",
       "description": "Premier 4K UHD 2160p HDR, 1080p 10-bit HEVC, and 720p direct streaming provider powered by uhdmovies.ceo featuring queued DriveSeed Google Cloud CDN resolution, technical badge extraction, and multi-language subtitles",
-      "version": "1.3.0",
+      "version": "1.5.0",
       "author": "Euthopiar Core Team",
       "supportedTypes": [
         "movie",
@@ -146,7 +146,7 @@
       "id": "freekz",
       "name": "Freekz",
       "description": "High-speed multi-engine streaming provider for movies and TV shows powered by Freekz StreamHub featuring direct MP4 CDN mirrors (2160p, 1080p, 720p, 480p), strict Original + Dubbed matching, native libmpv header playback, and accurate multi-language captions",
-      "version": "2.5.0",
+      "version": "2.6.0",
       "author": "Euthopiar Core Team",
       "supportedTypes": [
         "movie",
@@ -177,8 +177,8 @@
     {
       "id": "vegamovies",
       "name": "VegaMovies",
-      "description": "Premier Bollywood, Hollywood, and regional high-speed direct stream provider powered by vegamovies23.co.in featuring 10Gbps Google Cloud CDN, Fast-DL, and HubCloud servers with technical codec/audio badges and subtitle aggregation",
-      "version": "1.4.0",
+      "description": "Premier Bollywood, Hollywood, and regional high-speed direct stream provider powered by vegamovies29.co.in featuring 10Gbps Google Cloud CDN, Fast-DL, and HubCloud servers with technical codec/audio badges and subtitle aggregation",
+      "version": "1.5.0",
       "author": "Euthopiar Core Team",
       "supportedTypes": [
         "movie",
@@ -193,7 +193,7 @@
         "mkv",
         "m3u8"
       ],
-      "logo": "https://vegamovies23.co.in/favicon.ico",
+      "logo": "https://vegamovies29.co.in/favicon.ico",
       "contentLanguage": [
         "hi",
         "en",
@@ -208,8 +208,8 @@
     {
       "id": "7movies",
       "name": "7Movies",
-      "description": "High-speed aggregator powered by 7movies.ws combining direct multi-GB Google CDN files (REMUX, BluRay, HDR, HEVC, Atmos) with parallel Vidbolt HLS/MP4 backends, multi-audio tagging, and multi-language WebVTT subtitles",
-      "version": "1.1.0",
+      "description": "High-speed aggregator powered by 7movies.mn combining direct multi-GB Google CDN files (REMUX, BluRay, HDR, HEVC, Atmos) with parallel Cinezo/Punkflix/Vidbolt backends, multi-audio tagging, and multi-language WebVTT subtitles",
+      "version": "1.2.0",
       "author": "Euthopiar Core Team",
       "supportedTypes": [
         "movie",
@@ -224,7 +224,7 @@
         "mkv",
         "m3u8"
       ],
-      "logo": "https://7movies.ws/favicon.ico",
+      "logo": "https://7movies.mn/7-icon.png?v=2",
       "contentLanguage": [
         "en",
         "hi",
@@ -239,7 +239,7 @@
       "id": "fmovies",
       "name": "FMovies",
       "description": "Dual-backend streaming provider powered by ww7-fmovies.com aggregating encrypted Vidnest (OneHD, FlixHQ, YFlix, Rogflix, Vidzee, Lamda, Prime, Zeta, Ophim, Hexa, AllMovies) and Vidrock CDN servers via native WebCrypto AES-GCM with live health checks and WebVTT subtitles",
-      "version": "1.1.0",
+      "version": "1.3.0",
       "author": "Euthopiar Core Team",
       "supportedTypes": [
         "movie",
@@ -266,8 +266,8 @@
     {
       "id": "hdhub4u",
       "name": "HDHub4u",
-      "description": "High-speed multi-audio direct CDN streaming provider powered by new17.hdhub4u.cl with parallel Pingora API domain failover, Typesense multi-season search, HubCDN / 10Gbps Pixel Cloud / ZipDisk / Pixeldrain / health-checked FSL R2 servers, source-accurate quality/codec/size badges, and subtitle aggregation",
-      "version": "1.4.0",
+      "description": "High-speed multi-audio direct CDN streaming provider powered by new18.hdhub4u.cl with parallel Pingora API domain failover, Typesense multi-season search, HubCDN / 10Gbps Pixel Cloud / ZipDisk / Pixeldrain / health-checked FSL R2 servers, source-accurate quality/codec/size badges, and subtitle aggregation",
+      "version": "1.6.0",
       "author": "Euthopiar Core Team",
       "supportedTypes": [
         "movie",
@@ -281,7 +281,7 @@
         "mkv",
         "m3u8"
       ],
-      "logo": "https://new17.hdhub4u.cl/favicon.ico",
+      "logo": "https://new18.hdhub4u.cl/favicon.ico",
       "contentLanguage": [
         "hi",
         "en",

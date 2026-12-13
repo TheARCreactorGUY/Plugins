@@ -10,7 +10,7 @@
 /* =========================================================================
    CONFIG BLOCK: If site changes domain, update ONLY the URLs in this block.
    ========================================================================= */
-var BASE_URL = 'https://bingr.one';
+var BASE_URL = 'https://bingr.st';
 var VIDBOLT_BASE = 'https://vidbolt.xyz';
 var PUNKFLIX_BASE = 'https://punkflix.net';
 var CINEZO_REFERER = 'https://player.cinezo.live/';
@@ -359,7 +359,7 @@ async function queryPunkflix(tmdbId, mediaType, season, episode, meta, timeoutMs
             ? (PUNKFLIX_BASE + '/movie/' + tmdbId + '.json')
             : (PUNKFLIX_BASE + '/tv/' + tmdbId + '/' + (season || 1) + '/' + (episode || 1) + '.json');
 
-        var res = await fetchWithTimeout(url, { headers: headers }, timeoutMs || 2600);
+        var res = await fetchWithTimeout(url, { headers: headers }, timeoutMs || 7500);
         if (!res.ok) return { streams: streams, subtitles: subtitles };
 
         var data = await res.json();
@@ -460,8 +460,9 @@ async function queryPunkflix(tmdbId, mediaType, season, episode, meta, timeoutMs
             });
         }
 
-        if (data.stream && (data.stream.remux || data.stream.original)) {
-            var fileUrl = data.stream.remux || data.stream.original;
+        var directFile = (data.stream && (data.stream.remux || data.stream.original || data.stream.direct)) || data.directUrl || '';
+        if (directFile) {
+            var fileUrl = directFile;
             var isMkv = fileUrl.toLowerCase().indexOf('.mkv') >= 0;
             streams.push({
                 name: 'Bingr | Cinezo › Direct • ' + langInfo.name + ' ' + tagString + ' (' + qualityLabel + ')' + techSuffix,
@@ -523,6 +524,86 @@ async function queryVdrkSubtitles(tmdbId, mediaType, season, episode) {
     }
 }
 
+async function queryBingrWatch(tmdbId, mediaType, season, episode, meta) {
+    var streams = [];
+    try {
+        var watchUrl = mediaType === 'movie'
+            ? (BASE_URL + '/watch/movie/' + encodeURIComponent(tmdbId))
+            : (BASE_URL + '/watch/tv/' + encodeURIComponent(tmdbId) + '/' + (season || 1) + '/' + (episode || 1));
+        var reqHeaders = { 'User-Agent': DEFAULT_HEADERS['User-Agent'], 'Referer': BASE_URL + '/' };
+        var res = await fetchWithTimeout(watchUrl, { headers: reqHeaders }, 5500);
+        if (!res || !res.ok) return streams;
+        var html = await res.text();
+        var m = html.match(/https:\/\/img\.rousav\.tech\/media\/[a-zA-Z0-9_-]+\/index\.m3u8/i);
+        if (!m) return streams;
+
+        var m3uUrl = m[0];
+        var qualityLabel = '1080p';
+        var audioTokens = [];
+        try {
+            var plRes = await fetchWithTimeout(m3uUrl, { headers: reqHeaders }, 3500);
+            if (!plRes || !plRes.ok) return streams;
+            var plText = await plRes.text();
+            if (plText.indexOf('#EXTM3U') === -1) return streams;
+
+            var maxH = 0;
+            var lines = plText.split(/\r?\n/);
+            for (var i = 0; i < lines.length; i++) {
+                var ln = lines[i].trim();
+                if (ln.indexOf('#EXT-X-MEDIA:TYPE=AUDIO') === 0) {
+                    var lm = ln.match(/LANGUAGE="([^"]+)"/i) || ln.match(/NAME="([^"]+)"/i);
+                    if (lm && lm[1]) {
+                        var tok = getLanguageInfo(lm[1].replace(/^\d+\.\s*/, '')).tag;
+                        if (tok && tok !== 'UND' && audioTokens.indexOf(tok) === -1) audioTokens.push(tok);
+                    }
+                } else if (ln.indexOf('#EXT-X-STREAM-INF:') === 0) {
+                    var rm = ln.match(/RESOLUTION=(\d+)x(\d+)/i);
+                    if (rm) {
+                        var h = parseInt(rm[2], 10) || 0;
+                        if (h > maxH) maxH = h;
+                    }
+                }
+            }
+            if (maxH >= 2000) qualityLabel = '4K 2160p';
+            else if (maxH >= 1000) qualityLabel = '1080p';
+            else if (maxH >= 700) qualityLabel = '720p';
+            else if (maxH > 0) qualityLabel = '480p';
+        } catch (_) {}
+
+        var isMulti = audioTokens.length > 1;
+        var langInfo = isMulti
+            ? { name: 'Multi', tag: 'MULTI', code: 'multi' }
+            : getLanguageInfo(audioTokens[0] || meta.originalLanguage);
+        var tagString = isMulti ? ('[MULTI] [' + audioTokens.join(' · ') + ']') : ('[' + langInfo.tag + ']');
+        var isMovie = mediaType === 'movie';
+        var epTag = !isMovie ? ('S' + String(season || 1).padStart(2, '0') + 'E' + String(episode || 1).padStart(2, '0')) : '';
+        var titlePrefix = !isMovie ? (meta.title + ' ' + epTag) : (meta.title + (meta.year ? ' (' + meta.year + ')' : ''));
+
+        streams.push({
+            name: 'Bingr | Direct › HLS • ' + langInfo.name + ' ' + tagString + ' (' + qualityLabel + ')',
+            title: titlePrefix + ' ' + tagString + ' - Bingr Direct HLS [' + qualityLabel + ']',
+            rawTitle: titlePrefix + ' ' + qualityLabel + ' ' + tagString,
+            description: ['Adaptive HLS', qualityLabel, langInfo.name].join(' • '),
+            url: m3uUrl,
+            quality: qualityLabel,
+            isAdaptive: true,
+            streamType: 'Adaptive HLS',
+            size: isMovie ? '2.0 GB' : '750 MB',
+            type: 'm3u8',
+            format: 'hls',
+            container: 'hls',
+            provider: 'bingr',
+            server: 'Bingr Direct',
+            subServer: 'HLS',
+            language: langInfo.code,
+            audio: { isMulti: isMulti, primary: langInfo.name, tag: langInfo.tag, badge: tagString },
+            tags: [],
+            headers: reqHeaders
+        });
+    } catch (_) {}
+    return streams;
+}
+
 async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
     var callArgs = (typeof globalThis !== 'undefined' && globalThis.__CALL_ARGS__) || {};
     extraArgs = Object.assign({}, callArgs, extraArgs || {});
@@ -534,13 +615,20 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
         var meta = await resolveMetadata(tmdbId, mediaType, extraArgs);
 
         var queryResults = await Promise.allSettled([
-            queryVidbolt(tmdbId, mediaType, season, episode, meta, 2800),
-            Promise.resolve({ streams: [], subtitles: [] }),
-            preSubsPromise
+            queryVidbolt(tmdbId, mediaType, season, episode, meta, 2000),
+            queryPunkflix(tmdbId, mediaType, season, episode, meta, 7500),
+            preSubsPromise,
+            queryBingrWatch(tmdbId, mediaType, season, episode, meta)
         ]);
 
         var allStreams = [];
         var masterSubsMap = new Map();
+
+        if (queryResults[3].status === 'fulfilled' && Array.isArray(queryResults[3].value)) {
+            for (var nIdx = 0; nIdx < queryResults[3].value.length; nIdx++) {
+                allStreams.push(queryResults[3].value[nIdx]);
+            }
+        }
 
         for (var i = 0; i < 2; i++) {
             var res = queryResults[i];

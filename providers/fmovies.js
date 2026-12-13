@@ -30,7 +30,7 @@ var DEFAULT_HEADERS = {
     'Origin': BASE_URL
 };
 
-var DEAD_HOST_REGEX = /vercetti\.org|ngcloud\.app|busycdn|rtmark|shortlink/i;
+var DEAD_HOST_REGEX = /vercetti\.org|ngcloud\.app|planetaryodyssey\.xyz|busycdn|rtmark|shortlink/i;
 
 var LANGUAGE_MAP = {
     'en': { name: 'English', tag: 'ENG', code: 'en' },
@@ -382,7 +382,7 @@ async function queryVidnest(tmdbId, mediaType, season, episode, meta) {
         try {
             var nonce = generateNonceBase64Url();
             var url = VIDNEST_API_BASE + '/' + srv.id + pathTail + '?_n=' + encodeURIComponent(nonce);
-            var res = await fetchWithTimeout(url, { headers: apiHeaders }, 3500);
+            var res = await fetchWithTimeout(url, { headers: apiHeaders }, 5500);
             if (!res.ok) return;
             var body = await res.json();
             if (!body || !body.d || !body.n) return;
@@ -488,7 +488,7 @@ async function queryVidrock(tmdbId, mediaType, season, episode, meta) {
             ? (VIDROCK_API_BASE + '/movie/' + encodeURIComponent(tmdbId))
             : (VIDROCK_API_BASE + '/tv/' + encodeURIComponent(tmdbId) + '/' + (season || 1) + '/' + (episode || 1));
 
-        var res = await fetchWithTimeout(url, { headers: reqHeaders }, 3500);
+        var res = await fetchWithTimeout(url, { headers: reqHeaders }, 6000);
         if (!res.ok) return streams;
         var map = await res.json();
         if (!map || typeof map !== 'object') return streams;
@@ -574,17 +574,51 @@ async function queryVdrkSubtitles(tmdbId, mediaType, season, episode) {
     }
 }
 
+function firstHlsEntry(text) {
+    var lines = String(text || '').split(/\r?\n/);
+    for (var i = 0; i < lines.length; i++) {
+        var line = lines[i].trim();
+        if (line && line.charAt(0) !== '#') return line;
+    }
+    return null;
+}
+
+function resolveHlsUri(rel, base) {
+    rel = String(rel || '').trim();
+    if (!rel) return '';
+    if (/^https?:\/\//i.test(rel)) return rel;
+    try {
+        if (typeof URL === 'function') return new URL(rel, base).toString();
+    } catch (_) {}
+    var m = String(base || '').match(/^(https?:\/\/[^\/]+)(\/.*)?$/i);
+    if (!m) return rel;
+    if (rel.indexOf('//') === 0) return m[1].split('://')[0] + ':' + rel;
+    if (rel.charAt(0) === '/') return m[1] + rel;
+    var pathPart = (m[2] || '/').replace(/\/[^\/]*$/, '/');
+    return m[1] + pathPart + rel.replace(/^\.\//, '');
+}
+
 async function filterPlayableStreams(candidates) {
     if (!candidates || candidates.length === 0) return [];
     var checks = candidates.map(async function(st) {
         try {
             var hdrs = Object.assign({}, st.headers || {});
             if (st.format === 'mp4' || st.format === 'mkv') hdrs['Range'] = 'bytes=0-1023';
-            var res = await fetchWithTimeout(st.url, { headers: hdrs }, 2800);
-            if (!(res.status === 200 || res.status === 206)) return null;
+            var res = await fetchWithTimeout(st.url, { headers: hdrs }, 4500);
+            if (!(res.status === 200 || res.status === 206)) {
+                try { if (res.body && typeof res.body.cancel === 'function') res.body.cancel(); } catch (_) {}
+                return null;
+            }
 
             var ct = (res.headers.get('content-type') || '').toLowerCase();
-            if (ct.indexOf('text/html') >= 0) {
+            if (st.format === 'mp4' || st.format === 'mkv') {
+                if (ct.indexOf('text/html') >= 0) {
+                    var peekDirect = await res.text();
+                    if (peekDirect.trim().indexOf('#EXTM3U') !== 0) return null;
+                } else {
+                    try { if (res.body && typeof res.body.cancel === 'function') res.body.cancel(); } catch (_) {}
+                }
+            } else if (ct.indexOf('text/html') >= 0) {
                 var peek = await res.text();
                 if (peek.trim().indexOf('#EXTM3U') !== 0) return null;
             } else if (st.format === 'hls') {
@@ -608,6 +642,40 @@ async function filterPlayableStreams(candidates) {
                         st.title = st.title.replace('[' + prevQ + ']', '[' + st.quality + ']');
                     }
                     st.description = [st.streamType, st.quality, st.audio && st.audio.primary].concat(st.tags || []).filter(Boolean).join(' • ');
+
+                    // Probe first HLS segment to filter PNG-masked or broken streams before returning
+                    var nextEntry = firstHlsEntry(m3u);
+                    if (!nextEntry) return null;
+                    var nextUrl = resolveHlsUri(nextEntry, res.url || st.url);
+                    if (variants && variants.length > 0) {
+                        var vRes = await fetchWithTimeout(nextUrl, { headers: hdrs }, 3500);
+                        if (!vRes.ok) return null;
+                        var vText = await vRes.text();
+                        if (vText.indexOf('#EXTM3U') === -1) return null;
+                        var segEntry = firstHlsEntry(vText);
+                        if (!segEntry) return null;
+                        nextUrl = resolveHlsUri(segEntry, vRes.url || nextUrl);
+                    }
+                    var segRes = await fetchWithTimeout(nextUrl, { headers: Object.assign({}, hdrs, { 'Range': 'bytes=0-127' }) }, 4000);
+                    if (segRes.status < 200 || segRes.status >= 400) {
+                        try { if (segRes.body && typeof segRes.body.cancel === 'function') segRes.body.cancel(); } catch (_) {}
+                        return null;
+                    }
+                    var segCt = (segRes.headers.get('content-type') || '').toLowerCase();
+                    if (segCt.indexOf('image/png') >= 0 || segCt.indexOf('text/html') >= 0) {
+                        try { if (segRes.body && typeof segRes.body.cancel === 'function') segRes.body.cancel(); } catch (_) {}
+                        return null;
+                    }
+                    var segLen = parseInt(segRes.headers.get('content-length') || '0', 10);
+                    if (segRes.status === 206 || (segLen > 0 && segLen <= 8192)) {
+                        var segSample = await segRes.text();
+                        var segHead = segSample.slice(0, 64);
+                        if ((segHead.indexOf('PNG') >= 0 && segHead.indexOf('IHDR') >= 0) || /<(?:!doctype|html)\b/i.test(segHead)) {
+                            return null;
+                        }
+                    } else {
+                        try { if (segRes.body && typeof segRes.body.cancel === 'function') segRes.body.cancel(); } catch (_) {}
+                    }
                 }
             }
             return st;
