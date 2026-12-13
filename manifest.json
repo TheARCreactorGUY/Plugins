@@ -1,6 +1,6 @@
 {
   "name": "Community-Providers",
-  "version": "3.4.1",
+  "version": "3.5.0",
   "scrapers": [
     {
       "id": "movy",
@@ -289,6 +289,37 @@
         "te",
         "ml",
         "kn",
+        "multi"
+      ]
+    },
+    {
+      "id": "netout",
+      "name": "NetOut",
+      "description": "Multi-backend streaming provider for movies, TV shows, and anime powered by netout.pages.dev combining primary Watchout catalog servers (HLS, Orion, BigBang, KissKH) with dynamic EVDomain routing, Indian multi-audio detection, native subtitles, and Vidy.st failover",
+      "version": "1.0.0",
+      "author": "Euthopiar Core Team",
+      "supportedTypes": [
+        "movie",
+        "tv",
+        "anime"
+      ],
+      "filename": "providers/netout.js",
+      "enabled": true,
+      "hasSettings": false,
+      "formats": [
+        "m3u8",
+        "mp4"
+      ],
+      "logo": "https://netout.pages.dev/icons/pwa512.png",
+      "contentLanguage": [
+        "en",
+        "hi",
+        "ta",
+        "te",
+        "ml",
+        "kn",
+        "ja",
+        "ko",
         "multi"
       ]
     }
