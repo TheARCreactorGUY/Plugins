@@ -16,6 +16,8 @@ var TMDB_PROXY_URL = 'https://db.wecollege.net/3';
 
 var DEFAULT_HEADERS = {
     'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+    'Accept': 'application/json, text/plain, */*',
+    'Accept-Language': 'en-US,en;q=0.9',
     'Referer': BASE_URL + '/',
     'Origin': BASE_URL
 };
@@ -154,12 +156,8 @@ async function fetchSeed(tmdbId, forceRefresh) {
 
     var promise = (async function() {
         try {
-            var clientIp = '104.28.19.' + (Math.abs(Number(tmdbId) || 1) % 250 + 1);
-            var headers = Object.assign({}, DEFAULT_HEADERS, {
-                'X-Forwarded-For': clientIp
-            });
             var res = await fetchWithTimeout(STREAM_API_URL + '/seed?mediaId=' + encodeURIComponent(tmdbId), {
-                headers: headers
+                headers: Object.assign({}, DEFAULT_HEADERS)
             }, 5000);
             if (!res.ok) {
                 throw new Error('Failed to obtain seed: HTTP ' + res.status);
@@ -283,7 +281,7 @@ async function resolveMetadata(tmdbId, mediaType, extraArgs) {
     var totalSeasons = extraArgs.totalSeasons || '';
     var origLang = extraArgs.originalLanguage || extraArgs.original_language || '';
 
-    if (!title || !year || (!imdbId && mediaType !== 'movie')) {
+    if (!title || !year || !imdbId) {
         try {
             var tmdbType = mediaType === 'movie' ? 'movie' : 'tv';
             var metaRes = await fetchWithTimeout(TMDB_PROXY_URL + '/' + tmdbType + '/' + tmdbId, {
@@ -321,11 +319,12 @@ async function resolveMetadata(tmdbId, mediaType, extraArgs) {
     };
 }
 
-// Active Movy CDN servers (permanently dead 404/500 nodes removed)
+// Active Movy CDN servers (verified against movy.sx client bundle)
 var SERVERS = [
     { name: 'Miami', endpoint: 'miami', dubbedLanguage: null },
     { name: 'Boise', endpoint: 'boise', dubbedLanguage: null },
-    { name: 'Atlanta', endpoint: 'atlanta', dubbedLanguage: null },
+    { name: 'Nashville', endpoint: 'nashville', dubbedLanguage: null },
+    { name: 'Chicago', endpoint: 'chicago', dubbedLanguage: null },
     { name: 'Phoenix', endpoint: 'phoenix', dubbedLanguage: null },
     { name: 'Vegas', endpoint: 'vegas', dubbedLanguage: null },
     { name: 'Reno', endpoint: 'reno', dubbedLanguage: null },
@@ -333,7 +332,9 @@ var SERVERS = [
     { name: 'Seattle', endpoint: 'seattle', dubbedLanguage: null },
     { name: 'Portland', endpoint: 'portland', dubbedLanguage: null },
     { name: 'Austin', endpoint: 'austin', dubbedLanguage: null },
+    { name: 'Dallas', endpoint: 'dallas', dubbedLanguage: null },
     { name: 'Munich', endpoint: 'munich', dubbedLanguage: 'de', extraParams: { language: 'german' } },
+    { name: 'Berlin', endpoint: 'berlin', dubbedLanguage: 'de', extraParams: { language: 'german' } },
     { name: 'Paris', endpoint: 'paris', dubbedLanguage: 'fr' },
     { name: 'Delhi', endpoint: 'delhi', dubbedLanguage: 'hi' },
     { name: 'Cancun', endpoint: 'cancun', dubbedLanguage: 'es' }
@@ -468,10 +469,15 @@ async function queryServer(server, params, tmdbId, seed, timeoutMs) {
             }
 
             var qualityLabel = normalizeQualityLabel(src.quality);
-            var isHls = srcUrl.toLowerCase().indexOf('.m3u8') >= 0 || srcUrl.toLowerCase().indexOf('hls') >= 0;
-            var isAdaptive = isHls && (qualityLabel === 'Auto' || srcUrl.toLowerCase().indexOf('master') >= 0 || rawSources.length === 1);
-            var streamTypeLabel = isAdaptive ? 'Adaptive HLS' : (isHls ? 'HLS' : 'Direct MP4');
-            var subServerLabel = isAdaptive ? 'Adaptive HLS' : (isHls ? 'HLS' : 'Direct MP4');
+            var lowerSrcUrl = srcUrl.toLowerCase();
+            var rawFmt = String(src.format || parsed.format || src.type || '').toLowerCase();
+            var isDash = rawFmt === 'dash' || rawFmt === 'mpd' || lowerSrcUrl.indexOf('.mpd') >= 0;
+            var isHls = !isDash && (rawFmt === 'hls' || rawFmt === 'm3u8' || lowerSrcUrl.indexOf('.m3u8') >= 0 || lowerSrcUrl.indexOf('hls') >= 0);
+            var isAdaptive = (isHls || isDash) && (qualityLabel === 'Auto' || lowerSrcUrl.indexOf('master') >= 0 || isDash || rawSources.length === 1);
+            var streamTypeLabel = isDash ? 'DASH' : (isAdaptive ? 'Adaptive HLS' : (isHls ? 'HLS' : 'Direct MP4'));
+            var subServerLabel = streamTypeLabel;
+            var streamTypeCode = isDash ? 'mpd' : (isHls ? 'm3u8' : 'mp4');
+            var streamFmt = isDash ? 'dash' : (isHls ? 'hls' : 'mp4');
 
             var tech = extractMediaTags([src.quality, src.title, src.label, srcUrl].filter(Boolean).join(' '));
             var techSuffix = tech.tags.length > 0 ? (' [' + tech.tags.join(' · ') + ']') : '';
@@ -496,9 +502,9 @@ async function queryServer(server, params, tmdbId, seed, timeoutMs) {
                 isAdaptive: isAdaptive,
                 streamType: streamTypeLabel,
                 size: isMovie ? '2.0 GB' : '750 MB',
-                type: isHls ? 'm3u8' : 'mp4',
-                format: isHls ? 'hls' : 'mp4',
-                container: isHls ? 'hls' : 'mp4',
+                type: streamTypeCode,
+                format: streamFmt,
+                container: streamTypeCode,
                 provider: 'movy',
                 server: server.name,
                 subServer: subServerLabel,
@@ -542,13 +548,41 @@ function extractPlaylistEntries(text) {
 async function isMovyStreamPlayable(st) {
     try {
         var hdrs = Object.assign({}, st.headers || {});
+        if (st.format === 'dash' || st.type === 'mpd') {
+            var mpdRes = await fetchWithTimeout(st.url, { headers: hdrs }, 3500);
+            if (mpdRes.status < 200 || mpdRes.status >= 400) return false;
+            var mpdText = await mpdRes.text();
+            return mpdText.indexOf('<MPD') >= 0;
+        }
         if (st.format !== 'hls') {
-            hdrs['Range'] = 'bytes=0-63';
+            hdrs['Range'] = 'bytes=0-255';
             var mp4Res = await fetchWithTimeout(st.url, { headers: hdrs }, 3500);
-            try { if (mp4Res && mp4Res.body && typeof mp4Res.body.cancel === 'function') mp4Res.body.cancel(); } catch (_) {}
             if (mp4Res.status < 200 || mp4Res.status >= 400) return false;
             var mp4Ct = (mp4Res.headers.get('content-type') || '').toLowerCase();
-            return mp4Ct.indexOf('text/html') === -1;
+            if (mp4Ct.indexOf('text/html') >= 0) {
+                try { if (mp4Res.body && typeof mp4Res.body.cancel === 'function') mp4Res.body.cancel(); } catch (_) {}
+                return false;
+            }
+            if (mp4Ct.indexOf('dash+xml') >= 0 || mp4Ct.indexOf('xml') >= 0 || mp4Ct.indexOf('text/plain') >= 0 || !mp4Ct) {
+                var headChunk = '';
+                try { headChunk = await mp4Res.text(); } catch (_) {}
+                if (headChunk.indexOf('<MPD') >= 0) {
+                    st.type = 'mpd';
+                    st.format = 'dash';
+                    st.container = 'mpd';
+                    st.streamType = 'DASH';
+                    st.subServer = 'DASH';
+                    st.name = st.name.replace(/›\s*Direct MP4/i, '› DASH');
+                    st.description = st.description.replace(/^Direct MP4\b/i, 'DASH');
+                } else if (headChunk.indexOf('#EXTM3U') >= 0) {
+                    st.type = 'm3u8';
+                    st.format = 'hls';
+                    st.container = 'hls';
+                }
+                return headChunk.indexOf('<!doctype') === -1 && headChunk.indexOf('<html') === -1;
+            }
+            try { if (mp4Res.body && typeof mp4Res.body.cancel === 'function') mp4Res.body.cancel(); } catch (_) {}
+            return true;
         }
 
         var plRes = await fetchWithTimeout(st.url, { headers: hdrs }, 3500);
@@ -639,13 +673,13 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
                 resolve(collected);
             }
             SERVERS.forEach(function(srv) {
-                queryServer(srv, params, tmdbId, seed, 4000).then(function(r) {
+                queryServer(srv, params, tmdbId, seed, 5000).then(function(r) {
                     if (settledAll) return;
                     completed++;
                     if (r && ((r.streams && r.streams.length > 0) || (r.subtitles && r.subtitles.length > 0))) {
                         collected.push(r);
-                        if (!graceTimer && collected.length >= 2) {
-                            graceTimer = setTimeout(finishNow, 1200);
+                        if (!graceTimer && collected.length >= 3) {
+                            graceTimer = setTimeout(finishNow, 2200);
                         }
                     }
                     if (completed >= SERVERS.length) finishNow();
@@ -655,7 +689,7 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
                     if (completed >= SERVERS.length) finishNow();
                 });
             });
-            setTimeout(finishNow, 4200);
+            setTimeout(finishNow, 5500);
         });
 
         var allStreams = [];

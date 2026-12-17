@@ -10,7 +10,7 @@
    CONFIG BLOCK: If site changes domain, update ONLY the URLs in this block.
    ========================================================================= */
 var BASE_URL = 'https://7movies.mn';
-var FALLBACK_BASE_URLS = ['https://7movies.mn', 'https://7movies.ws'];
+var FALLBACK_BASE_URLS = ['https://7movies.mn', 'https://7movies.la', 'https://7movies.ws'];
 var DOWNLOADS_API = BASE_URL + '/api/downloads';
 var VIDBOLT_BASE = 'https://vidbolt.xyz';
 var PUNKFLIX_BASE = 'https://punkflix.net';
@@ -293,17 +293,46 @@ function buildTitlePrefix(mediaType, meta, season, episode) {
 
 async function analyzeCloudStreamHealth(streamUrl) {
     if (!streamUrl || typeof streamUrl !== 'string' || !/^https?:\/\//i.test(streamUrl)) return false;
+    if (/\.zip(?:$|\?)|negn6f/i.test(streamUrl)) return false;
     try {
-        var res = await fetchWithTimeout(streamUrl, {
+        var reqOpts = {
             method: 'GET',
             headers: { 'User-Agent': USER_AGENT, 'Range': 'bytes=0-63' },
             redirect: 'follow'
-        }, 4500);
+        };
+        var res = await fetchWithTimeout(streamUrl, reqOpts, 2800);
+        if (res && res.status === 429) {
+            try { if (res.body && typeof res.body.cancel === 'function') res.body.cancel(); } catch (_) {}
+            await new Promise(function(r) { setTimeout(r, 350); });
+            res = await fetchWithTimeout(streamUrl, reqOpts, 2800);
+        }
         try { if (res && res.body && typeof res.body.cancel === 'function') res.body.cancel(); } catch (_) {}
-        if (res.status < 200 || res.status >= 400) return false;
+        if (!res || res.status < 200 || res.status >= 400) return false;
         var ct = (res.headers && (res.headers.get('content-type') || res.headers.get('Content-Type'))) || '';
-        if (ct.toLowerCase().indexOf('text/') >= 0 || ct.toLowerCase().indexOf('application/json') >= 0) return false;
+        var lowerCt = ct.toLowerCase();
+        if (lowerCt.indexOf('application/zip') >= 0 || lowerCt.indexOf('application/x-zip') >= 0 || lowerCt.indexOf('application/x-rar') >= 0) return false;
+        if (lowerCt.indexOf('text/') >= 0 || lowerCt.indexOf('application/json') >= 0) return false;
         return true;
+    } catch (_) {
+        return false;
+    }
+}
+
+async function isPunkflixStreamPlayable(st) {
+    try {
+        var hdrs = Object.assign({ 'User-Agent': USER_AGENT }, st.headers || {});
+        if (st.format === 'hls' || st.type === 'm3u8') {
+            var r = await fetchWithTimeout(st.url, { headers: hdrs }, 2800);
+            if (!r || r.status < 200 || r.status >= 400) return false;
+            var txt = await r.text();
+            return txt.indexOf('#EXTM3U') >= 0;
+        }
+        hdrs['Range'] = 'bytes=0-127';
+        var dr = await fetchWithTimeout(st.url, { headers: hdrs }, 2800);
+        try { if (dr && dr.body && typeof dr.body.cancel === 'function') dr.body.cancel(); } catch (_) {}
+        if (!dr || dr.status < 200 || dr.status >= 400) return false;
+        var ct = (dr.headers.get('content-type') || '').toLowerCase();
+        return ct.indexOf('text/html') === -1 && ct.indexOf('application/json') === -1;
     } catch (_) {
         return false;
     }
@@ -357,20 +386,33 @@ async function query7MoviesDownloads(tmdbId, mediaType, season, episode, meta) {
 
         var selected = Array.from(tierMap.values()).sort(function(a, b) {
             return b.score - a.score;
-        }).slice(0, 6);
+        }).slice(0, 4);
 
+        var dlStartTime = Date.now();
         var titlePrefix = buildTitlePrefix(mediaType, meta, season, episode);
-        var resolvePromises = selected.map(async function(item) {
+        async function resolveSingleToken(item) {
             try {
-                var fileRes = await fetchWithTimeout(activeBase + '/api/downloads/file?t=' + encodeURIComponent(item.row.token), {
-                    headers: { 'User-Agent': USER_AGENT, 'Referer': activeBase + '/', 'Origin': activeBase },
-                    redirect: 'manual'
-                }, 5500);
-
+                if (Date.now() - dlStartTime > 6500) return null;
                 var directUrl = null;
-                if (fileRes.status === 301 || fileRes.status === 302 || fileRes.status === 307 || fileRes.status === 308) {
+                var tokPath = '/api/downloads/file?t=' + encodeURIComponent(item.row.token);
+                var tokHdrs = { 'User-Agent': USER_AGENT, 'Referer': activeBase + '/', 'Origin': activeBase };
+                var fileRes = await fetchWithTimeout(activeBase + tokPath, { headers: tokHdrs, redirect: 'manual' }, 2800);
+                if (fileRes.status === 429 && (Date.now() - dlStartTime < 5500)) {
+                    await new Promise(function(r) { setTimeout(r, 250); });
+                    fileRes = await fetchWithTimeout(activeBase + tokPath, { headers: tokHdrs, redirect: 'manual' }, 2800);
+                }
+                if (fileRes && fileRes.status >= 500 && FALLBACK_BASE_URLS.length > 1) {
+                    var altBase = FALLBACK_BASE_URLS.find(function(b) { return b !== activeBase; });
+                    if (altBase) {
+                        fileRes = await fetchWithTimeout(altBase + tokPath, {
+                            headers: { 'User-Agent': USER_AGENT, 'Referer': altBase + '/', 'Origin': altBase },
+                            redirect: 'manual'
+                        }, 2800);
+                    }
+                }
+                if (fileRes && (fileRes.status === 301 || fileRes.status === 302 || fileRes.status === 307 || fileRes.status === 308)) {
                     directUrl = fileRes.headers.get('location');
-                } else if (fileRes.ok) {
+                } else if (fileRes && fileRes.ok) {
                     var ct = (fileRes.headers.get('content-type') || '').toLowerCase();
                     if (ct.indexOf('json') >= 0) {
                         var fj = await fileRes.json();
@@ -425,11 +467,15 @@ async function query7MoviesDownloads(tmdbId, mediaType, season, episode, meta) {
             } catch (err) {
                 return null;
             }
-        });
+        }
 
-        var resolved = await Promise.all(resolvePromises);
-        for (var r = 0; r < resolved.length; r++) {
-            if (resolved[r]) streams.push(resolved[r]);
+        // Process at concurrency 2 to avoid HTTP 429 bursts on 7movies /api/downloads/file
+        for (var idx = 0; idx < selected.length; idx += 2) {
+            var chunk = selected.slice(idx, idx + 2);
+            var resolved = await Promise.all(chunk.map(resolveSingleToken));
+            for (var r = 0; r < resolved.length; r++) {
+                if (resolved[r]) streams.push(resolved[r]);
+            }
         }
     } catch (e) {}
     return streams;
@@ -703,6 +749,14 @@ async function queryPunkflix(tmdbId, mediaType, season, episode, meta) {
             });
         }
     } catch (e) {}
+    if (streams.length > 0) {
+        var pChecks = await Promise.allSettled(streams.map(isPunkflixStreamPlayable));
+        var healthy = [];
+        for (var pk = 0; pk < streams.length; pk++) {
+            if (pChecks[pk].status === 'fulfilled' && pChecks[pk].value) healthy.push(streams[pk]);
+        }
+        streams = healthy;
+    }
     return { streams: streams, subtitles: subtitles };
 }
 

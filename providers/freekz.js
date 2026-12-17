@@ -821,6 +821,13 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
                 var searchQ = mediaTitle.replace(/[^\w\s]/g, ' ').replace(/\s+/g, ' ').trim();
                 var items = await searchNativeSubjects(searchQ);
                 var cands = selectNativeCandidates(items, mediaTitle, releaseYear, !isMovie, sNum, originalLanguage);
+                if (cands.length === 0) {
+                    var subtitlePrefix = mediaTitle.split(/:\s+|\s+[-–—]\s+/)[0].replace(/[^\w\s]/g, ' ').replace(/\s+/g, ' ').trim();
+                    if (subtitlePrefix && subtitlePrefix.toLowerCase() !== searchQ.toLowerCase()) {
+                        items = await searchNativeSubjects(subtitlePrefix);
+                        cands = selectNativeCandidates(items, mediaTitle, releaseYear, !isMovie, sNum, originalLanguage);
+                    }
+                }
                 if (cands.length === 0 && searchQ.indexOf(' ') >= 0) {
                     var firstWord = searchQ.split(' ')[0];
                     if (firstWord && firstWord.length > 3) {

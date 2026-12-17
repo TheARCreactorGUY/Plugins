@@ -12,7 +12,7 @@
    ========================================================================= */
 var BASE_URL = 'https://netout.pages.dev';
 var WATCHOUT_RAW_BASE = 'https://raw.githubusercontent.com/Watchout2025/api/refs/heads/main';
-var DEFAULT_EV_DOMAIN = 'https://2zo6sb3myz7fapc.pixelstreama.biz';
+var DEFAULT_EV_DOMAIN = 'https://1hyahuwewhyvwmq.mortgagerefinance.cfd';
 var VIDYST_REFERER_URL = 'https://www.movy.sx';
 var STREAM_API_URL = 'https://api.wecollege.net';
 var SUB_VDRK_URL = 'https://sub.vdrk.site/v2';
@@ -33,6 +33,8 @@ var NETOUT_REFERER_HEADERS = {
 
 var VIDYST_HEADERS = {
     'User-Agent': UA,
+    'Accept': 'application/json, text/plain, */*',
+    'Accept-Language': 'en-US,en;q=0.9',
     'Referer': VIDYST_REFERER_URL + '/',
     'Origin': VIDYST_REFERER_URL
 };
@@ -43,13 +45,15 @@ var WATCHOUT_SERVERS = [
     { key: 'hls', label: 'HLS' },
     { key: 'orion', label: 'Orion' },
     { key: 'bigbang', label: 'BigBang' },
-    { key: 'kisskh', label: 'KissKH' }
+    { key: 'kisskh', label: 'KissKH' },
+    { key: 'cdn', label: 'Watchout CDN', directManifest: true }
 ];
 
 var VIDYST_SERVERS = [
     { name: 'Miami', endpoint: 'miami', dubbedLanguage: null },
     { name: 'Boise', endpoint: 'boise', dubbedLanguage: null },
-    { name: 'Atlanta', endpoint: 'atlanta', dubbedLanguage: null },
+    { name: 'Nashville', endpoint: 'nashville', dubbedLanguage: null },
+    { name: 'Chicago', endpoint: 'chicago', dubbedLanguage: null },
     { name: 'Phoenix', endpoint: 'phoenix', dubbedLanguage: null },
     { name: 'Vegas', endpoint: 'vegas', dubbedLanguage: null },
     { name: 'Reno', endpoint: 'reno', dubbedLanguage: null },
@@ -57,7 +61,9 @@ var VIDYST_SERVERS = [
     { name: 'Seattle', endpoint: 'seattle', dubbedLanguage: null },
     { name: 'Portland', endpoint: 'portland', dubbedLanguage: null },
     { name: 'Austin', endpoint: 'austin', dubbedLanguage: null },
+    { name: 'Dallas', endpoint: 'dallas', dubbedLanguage: null },
     { name: 'Munich', endpoint: 'munich', dubbedLanguage: 'de', extraParams: { language: 'german' } },
+    { name: 'Berlin', endpoint: 'berlin', dubbedLanguage: 'de', extraParams: { language: 'german' } },
     { name: 'Paris', endpoint: 'paris', dubbedLanguage: 'fr' },
     { name: 'Delhi', endpoint: 'delhi', dubbedLanguage: 'hi' },
     { name: 'Cancun', endpoint: 'cancun', dubbedLanguage: 'es' }
@@ -294,7 +300,7 @@ async function resolveMetadata(tmdbId, mediaType, extraArgs) {
     var totalSeasons = extraArgs.totalSeasons || '';
     var origLang = extraArgs.originalLanguage || extraArgs.original_language || '';
 
-    if (!title || !year || !origLang) {
+    if (!title || !year || !imdbId || !origLang) {
         try {
             var tmdbType = mediaType === 'movie' ? 'movie' : 'tv';
             var res = await fetchWithTimeout(TMDB_PROXY_URL + '/' + tmdbType + '/' + tmdbId, {
@@ -381,15 +387,18 @@ function buildWatchoutHeaders(url, serverKey) {
     var lowerUrl = String(url || '').toLowerCase();
 
     if (serverKey === 'orion') {
-        // gzip.rousav.tech rejects requests with Referer/Origin; img.rousav.tech needs X-Api-Key on sub-manifests
+        // gzip.rousav.tech rejects Referer/Origin; img.rousav.tech requires Referer + X-Api-Key on sub-manifests
         var apiKey = extractApiKeyParam(url);
         if (apiKey) {
             hdrs['X-Api-Key'] = apiKey;
         }
+        if (lowerUrl.indexOf('gzip.rousav.tech') === -1) {
+            hdrs['Referer'] = BASE_URL + '/';
+        }
         return hdrs;
     }
 
-    if (serverKey === 'bigbang' || serverKey === 'kisskh') {
+    if (serverKey === 'bigbang' || serverKey === 'kisskh' || serverKey === 'cdn') {
         return hdrs;
     }
 
@@ -598,20 +607,34 @@ async function inspectWatchoutCandidate(serverKey, serverLabel, rawUrl, evPromis
             master = await fetchLiveHls(rawUrl, hdrs, 1800).catch(function() { return null; });
             activeUrl = rawUrl;
         }
+        if (!master && !isHls3) {
+            var hlsMirror = getKisskhMirrorUrl(targetUrl);
+            if (hlsMirror) {
+                hdrs = buildWatchoutHeaders(hlsMirror, serverKey);
+                master = await fetchLiveHls(hlsMirror, hdrs, 1800).catch(function() { return null; });
+                activeUrl = hlsMirror;
+            }
+        }
         if (!master) return null;
 
         var parsed = parseHlsMasterDetails(master.text, master.finalUrl, hdrs);
         if (parsed.variants.length === 0) return null;
 
+        var orionApiKey = serverKey === 'orion' ? extractApiKeyParam(activeUrl) : null;
+        function withOrionKey(u) {
+            if (!orionApiKey || !u || u.indexOf('api_key=') >= 0) return u;
+            return u + (u.indexOf('?') >= 0 ? '&' : '?') + 'api_key=' + encodeURIComponent(orionApiKey);
+        }
+
         // Verify variant playlist and initial audio track readability in parallel
-        var varUrl = resolveRelativeUrl(parsed.variants[0].uri, master.finalUrl);
+        var varUrl = withOrionKey(resolveRelativeUrl(parsed.variants[0].uri, master.finalUrl));
         if (varUrl.indexOf('http:///') >= 0) return null;
 
         var varCheckPromise = fetchLiveHls(varUrl, hdrs, 2300);
         var audCheckPromise = parsed.firstAudioUri
             ? (parsed.firstAudioUri.indexOf('http:///') >= 0
                 ? Promise.resolve(null)
-                : fetchLiveHls(resolveRelativeUrl(parsed.firstAudioUri, master.finalUrl), hdrs, 2300))
+                : fetchLiveHls(withOrionKey(resolveRelativeUrl(parsed.firstAudioUri, master.finalUrl)), hdrs, 2300))
             : Promise.resolve({ finalUrl: '', text: '#EXTM3U' });
 
         var checkResults = await Promise.all([
@@ -646,9 +669,9 @@ async function inspectWatchoutCandidate(serverKey, serverLabel, rawUrl, evPromis
         }
 
         // Verify start and mid-stream segment bytes are reachable and non-HTML
-        var segCheckUrls = [resolveRelativeUrl(segList[0], varRes.finalUrl)];
+        var segCheckUrls = [withOrionKey(resolveRelativeUrl(segList[0], varRes.finalUrl))];
         if (segList.length > 2) {
-            segCheckUrls.push(resolveRelativeUrl(segList[Math.floor(segList.length / 2)], varRes.finalUrl));
+            segCheckUrls.push(withOrionKey(resolveRelativeUrl(segList[Math.floor(segList.length / 2)], varRes.finalUrl)));
         }
         var segRangeHdrs = Object.assign({}, hdrs, { 'Range': 'bytes=0-63' });
         var segChecks = await Promise.all(segCheckUrls.map(function(su) {
@@ -726,6 +749,16 @@ async function queryWatchoutCatalog(tmdbId, mediaType, season, episode, evPromis
     var eNum = episode != null ? String(episode) : '1';
 
     var rawFetches = WATCHOUT_SERVERS.map(function(srv) {
+        if (srv.directManifest) {
+            var cdnPath = WATCHOUT_RAW_BASE + '/' + srv.key + '/' + (isMovie ? ('movie/' + encodeURIComponent(tmdbId)) : ('tv/' + encodeURIComponent(tmdbId) + '/S' + encodeURIComponent(sNum))) + '/master.m3u8';
+            return fetchWithTimeout(cdnPath, { headers: BASE_UA_HEADERS }, 1600)
+                .then(function(res) { return (res && res.ok) ? readTextWithTimeout(res, 1500) : null; })
+                .then(function(txt) {
+                    if (!txt || txt.indexOf('#EXTM3U') === -1) return null;
+                    return { key: srv.key, label: srv.label, url: cdnPath };
+                })
+                .catch(function() { return null; });
+        }
         var path = isMovie
             ? (WATCHOUT_RAW_BASE + '/' + srv.key + '/movie/' + encodeURIComponent(tmdbId))
             : (WATCHOUT_RAW_BASE + '/' + srv.key + '/tv/' + encodeURIComponent(tmdbId) + '/S' + encodeURIComponent(sNum) + '.json');
@@ -994,12 +1027,8 @@ async function fetchVidySeed(tmdbId, forceRefresh) {
 
     var promise = (async function() {
         try {
-            var clientIp = '104.28.19.' + (Math.abs(Number(tmdbId) || 1) % 250 + 1);
-            var headers = Object.assign({}, VIDYST_HEADERS, {
-                'X-Forwarded-For': clientIp
-            });
             var res = await fetchWithTimeout(STREAM_API_URL + '/seed?mediaId=' + encodeURIComponent(tmdbId), {
-                headers: headers
+                headers: Object.assign({}, VIDYST_HEADERS)
             }, 3500);
             if (!res || !res.ok) return null;
             var data = await res.json();
@@ -1136,9 +1165,14 @@ async function queryVidyServer(server, params, tmdbId, seed, timeoutMs) {
             }
 
             var qualityLabel = normalizeQualityLabel(src.quality);
-            var isHls = srcUrl.toLowerCase().indexOf('.m3u8') >= 0 || srcUrl.toLowerCase().indexOf('hls') >= 0;
-            var isAdaptive = isHls && (qualityLabel === 'Auto' || srcUrl.toLowerCase().indexOf('master') >= 0 || rawSources.length === 1);
-            var streamTypeLabel = isAdaptive ? 'Adaptive HLS' : (isHls ? 'HLS' : 'Direct MP4');
+            var lowerSrcUrl = srcUrl.toLowerCase();
+            var rawFmt = String(src.format || parsed.format || src.type || '').toLowerCase();
+            var isDash = rawFmt === 'dash' || rawFmt === 'mpd' || lowerSrcUrl.indexOf('.mpd') >= 0;
+            var isHls = !isDash && (rawFmt === 'hls' || rawFmt === 'm3u8' || lowerSrcUrl.indexOf('.m3u8') >= 0 || lowerSrcUrl.indexOf('hls') >= 0);
+            var isAdaptive = (isHls || isDash) && (qualityLabel === 'Auto' || lowerSrcUrl.indexOf('master') >= 0 || isDash || rawSources.length === 1);
+            var streamTypeLabel = isDash ? 'DASH' : (isAdaptive ? 'Adaptive HLS' : (isHls ? 'HLS' : 'Direct MP4'));
+            var streamTypeCode = isDash ? 'mpd' : (isHls ? 'm3u8' : 'mp4');
+            var streamFmt = isDash ? 'dash' : (isHls ? 'hls' : 'mp4');
             var techTags = extractMediaTags([src.quality, src.title, src.label, srcUrl].filter(Boolean).join(' '));
             var techSuffix = techTags.length > 0 ? (' [' + techTags.join(' \u00b7 ') + ']') : '';
             var displayBadge = itemAudio === 'Multi' ? '[MULTI]' : ('[' + itemTag + ']');
@@ -1155,9 +1189,9 @@ async function queryVidyServer(server, params, tmdbId, seed, timeoutMs) {
                 isAdaptive: isAdaptive,
                 streamType: streamTypeLabel,
                 size: params.mediaType === 'movie' ? '2.0 GB' : '750 MB',
-                type: isHls ? 'm3u8' : 'mp4',
-                format: isHls ? 'hls' : 'mp4',
-                container: isHls ? 'hls' : 'mp4',
+                type: streamTypeCode,
+                format: streamFmt,
+                container: streamTypeCode,
                 provider: 'netout',
                 server: serverName,
                 subServer: streamTypeLabel,
@@ -1184,14 +1218,40 @@ async function isVidyStreamPlayable(st) {
         if (!st || !st.url) return false;
         var hdrs = Object.assign({}, VIDYST_HEADERS, st.headers || {});
         var lowerUrl = st.url.toLowerCase();
-        var isHls = st.type === 'm3u8' || st.format === 'hls' || lowerUrl.indexOf('.m3u8') >= 0;
+        var isDash = st.type === 'mpd' || st.format === 'dash' || lowerUrl.indexOf('.mpd') >= 0;
+        var isHls = !isDash && (st.type === 'm3u8' || st.format === 'hls' || lowerUrl.indexOf('.m3u8') >= 0);
+
+        if (isDash) {
+            var mpdRes = await fetchWithTimeout(st.url, { headers: hdrs }, 2200);
+            if (!mpdRes || mpdRes.status < 200 || mpdRes.status >= 400) return false;
+            var mpdTxt = await readTextWithTimeout(mpdRes, 2000);
+            return mpdTxt.indexOf('<MPD') >= 0;
+        }
 
         if (!isHls) {
-            var mp4Res = await fetchWithTimeout(st.url, { headers: Object.assign({}, hdrs, { 'Range': 'bytes=0-63' }) }, 1600);
-            try { if (mp4Res && mp4Res.body && typeof mp4Res.body.cancel === 'function') mp4Res.body.cancel(); } catch (_) {}
+            var mp4Res = await fetchWithTimeout(st.url, { headers: Object.assign({}, hdrs, { 'Range': 'bytes=0-255' }) }, 2000);
             if (!mp4Res || mp4Res.status < 200 || mp4Res.status >= 400) return false;
             var mp4Ct = (mp4Res.headers.get('content-type') || '').toLowerCase();
-            return mp4Ct.indexOf('text/html') === -1;
+            if (mp4Ct.indexOf('text/html') >= 0) {
+                try { if (mp4Res.body && typeof mp4Res.body.cancel === 'function') mp4Res.body.cancel(); } catch (_) {}
+                return false;
+            }
+            if (mp4Ct.indexOf('dash+xml') >= 0 || mp4Ct.indexOf('xml') >= 0 || mp4Ct.indexOf('text/plain') >= 0 || !mp4Ct) {
+                var headTxt = '';
+                try { headTxt = await readTextWithTimeout(mp4Res, 1500); } catch (_) {}
+                if (headTxt.indexOf('<MPD') >= 0) {
+                    st.type = 'mpd';
+                    st.format = 'dash';
+                    st.container = 'mpd';
+                    st.streamType = 'DASH';
+                    st.subServer = 'DASH';
+                    st.name = st.name.replace(/\u203a\s*Direct MP4/i, '\u203a DASH');
+                    st.description = st.description.replace(/^Direct MP4\b/i, 'DASH');
+                }
+                return headTxt.indexOf('<!doctype') === -1 && headTxt.indexOf('<html') === -1;
+            }
+            try { if (mp4Res.body && typeof mp4Res.body.cancel === 'function') mp4Res.body.cancel(); } catch (_) {}
+            return true;
         }
 
         var plRes = await fetchWithTimeout(st.url, { headers: hdrs }, 1700);
@@ -1322,7 +1382,7 @@ async function queryVidyStFailover(tmdbId, mediaType, season, episode, meta) {
             resolve(collected);
         }
         VIDYST_SERVERS.forEach(function(srv) {
-            queryVidyServer(srv, params, tmdbId, seed, 2800).then(function(r) {
+            queryVidyServer(srv, params, tmdbId, seed, 3800).then(function(r) {
                 if (settledAll) return;
                 completed++;
                 var hasSt = !!(r && r.streams && r.streams.length > 0);
@@ -1330,8 +1390,8 @@ async function queryVidyStFailover(tmdbId, mediaType, season, episode, meta) {
                 if (hasSt || hasSb) {
                     collected.push(r);
                     if (hasSt) serversWithStreams++;
-                    if (!graceTimer && serversWithStreams >= 2) {
-                        graceTimer = setTimeout(finishNow, 750);
+                    if (!graceTimer && serversWithStreams >= 3) {
+                        graceTimer = setTimeout(finishNow, 1600);
                     }
                 }
                 if (completed >= VIDYST_SERVERS.length) finishNow();
@@ -1341,7 +1401,7 @@ async function queryVidyStFailover(tmdbId, mediaType, season, episode, meta) {
                 if (completed >= VIDYST_SERVERS.length) finishNow();
             });
         });
-        setTimeout(finishNow, 3100);
+        setTimeout(finishNow, 4800);
     });
 
     var allStreams = [];
@@ -1366,7 +1426,7 @@ async function queryVidyStFailover(tmdbId, mediaType, season, episode, meta) {
 
     if (allStreams.length === 0) return { streams: [], subtitles: subs };
 
-    var healthy = await verifyStreamsWithinBudget(allStreams, 2800);
+    var healthy = await verifyStreamsWithinBudget(allStreams, 3500);
     return { streams: healthy, subtitles: subs };
 }
 

@@ -9,12 +9,12 @@
 /* =========================================================================
    CONFIG BLOCK: If site changes domain, update ONLY the URLs in this block.
    ========================================================================= */
-var BASE_URL = 'https://vegamovies29.co.in';
+var BASE_URL = 'https://vegamovies31.co.in';
 var BACKUP_URLS = [
+    'https://vegamovies31.co.in',
     'https://vegamovies29.co.in',
-    'https://vegamovies23.co.in',
-    'https://1vegamovies.shop',
-    'https://veqamovies.mobi'
+    'https://vegamovies25.co.in',
+    'https://vegamovies23.co.in'
 ];
 var DYNAMIC_URLS_ENDPOINT = 'https://raw.githubusercontent.com/SaurabhKaperwan/Utils/refs/heads/main/urls.json';
 var FASTDL_BASE = 'https://fast-dl.one';
@@ -240,14 +240,23 @@ async function analyzeCloudStreamHealth(streamUrl) {
             method: isWorkersDev ? 'HEAD' : 'GET',
             headers: reqHeaders,
             redirect: 'follow'
-        }, 4500);
+        }, 6000);
+        if (probeRes.status === 429) {
+            try { if (probeRes && probeRes.body && typeof probeRes.body.cancel === 'function') probeRes.body.cancel(); } catch (_) {}
+            await new Promise(function(r) { setTimeout(r, 350); });
+            probeRes = await safeFetch(streamUrl, {
+                method: isWorkersDev ? 'HEAD' : 'GET',
+                headers: reqHeaders,
+                redirect: 'follow'
+            }, 6000);
+        }
 
         if (isWorkersDev && (probeRes.status === 405 || probeRes.status === 501)) {
             probeRes = await safeFetch(streamUrl, {
                 method: 'GET',
                 headers: { 'User-Agent': USER_AGENT, 'Range': 'bytes=0-63' },
                 redirect: 'follow'
-            }, 4500);
+            }, 6000);
         }
         try { if (probeRes && probeRes.body && typeof probeRes.body.cancel === 'function') probeRes.body.cancel(); } catch (_) {}
 
@@ -256,6 +265,9 @@ async function analyzeCloudStreamHealth(streamUrl) {
         }
         var cType = (probeRes.headers && (probeRes.headers.get('content-type') || probeRes.headers.get('Content-Type'))) || '';
         var lowerCt = cType.toLowerCase();
+        if (lowerCt.indexOf('application/zip') >= 0 || lowerCt.indexOf('application/x-zip') >= 0 || lowerCt.indexOf('application/x-rar') >= 0) {
+            return false;
+        }
         if ((lowerCt.indexOf('text/') >= 0 || lowerCt.indexOf('application/json') >= 0) &&
             (probeRes.status === 200 || probeRes.status === 206)) {
             return false;
@@ -271,10 +283,16 @@ async function resolvePixelCloud(pixelUrl) {
     var referer = GAMERXYT_REFERER;
     try {
         for (var hop = 0; hop < 3; hop++) {
-            var resp = await safeFetch(curUrl, {
+            var pOpts = {
                 headers: { 'User-Agent': USER_AGENT, 'Referer': referer },
                 redirect: 'manual'
-            }, 2500);
+            };
+            var resp = await safeFetch(curUrl, pOpts, 2800);
+            if (resp && resp.status === 429) {
+                try { if (resp.body && typeof resp.body.cancel === 'function') resp.body.cancel(); } catch (_) {}
+                await new Promise(function(r) { setTimeout(r, 350); });
+                resp = await safeFetch(curUrl, pOpts, 2800);
+            }
             var loc = resp.headers && (resp.headers.get('location') || resp.headers.get('Location'));
             if (!loc) {
                 var cType = (resp.headers && resp.headers.get('content-type')) || '';
@@ -300,13 +318,34 @@ async function resolvePixelCloud(pixelUrl) {
     return null;
 }
 
+async function resolveHealthyPixeldrain(rawPxl) {
+    if (!rawPxl || rawPxl.indexOf('negn6f') >= 0) return null;
+    var baseDirect = rawPxl.replace(/\/u\/([a-zA-Z0-9_-]+)/, '/api/file/$1?download');
+    if (DEFUNCT_OR_AD_REGEX.test(baseDirect)) return null;
+    var hosts = ['pixeldrain.dev', 'pixeldrain.net', 'pixeldrain.com'];
+    var candidates = [];
+    for (var hi = 0; hi < hosts.length; hi++) {
+        var swapped = baseDirect.replace(/pixeldrain\.[a-z]+/i, hosts[hi]);
+        if (candidates.indexOf(swapped) === -1) candidates.push(swapped);
+    }
+    for (var ci = 0; ci < candidates.length; ci++) {
+        if (await analyzeCloudStreamHealth(candidates[ci])) return candidates[ci];
+    }
+    return null;
+}
+
+function isHumanChallengeHtml(html) {
+    if (!html || typeof html !== 'string') return true;
+    return /class=["'][^"']*(?:cf-turnstile|g-recaptcha)|Please verify that you are human|Just a moment\.\.\./i.test(html);
+}
+
 async function resolveHubCloud(hubUrl) {
     try {
         var res = await safeFetch(hubUrl, {
             headers: { 'User-Agent': USER_AGENT, 'Referer': BASE_URL + '/' }
         }, 3000);
         var text = await res.text();
-        if (!text || /cf-turnstile|challenges\.cloudflare\.com/i.test(text)) return [];
+        if (isHumanChallengeHtml(text)) return [];
 
         if (hubUrl.indexOf('hubdrive.') >= 0 || hubUrl.indexOf('/drive/') >= 0) {
             var driveMatch = text.match(/https:\/\/hubcloud\.[a-z0-9.]+\/drive\/[a-z0-9]+/i);
@@ -323,24 +362,24 @@ async function resolveHubCloud(hubUrl) {
 
         var servers = [];
         var seenUrls = {};
+        var seenPxl = {};
         var asyncTasks = [];
+
+        function pushPixeldrain(rawUrl) {
+            if (!rawUrl) return;
+            var idMatch = rawUrl.match(/\/(?:u|api\/file)\/([a-zA-Z0-9_-]+)/i);
+            var pxlKey = idMatch ? idMatch[1] : rawUrl;
+            if (seenPxl[pxlKey]) return;
+            seenPxl[pxlKey] = true;
+            seenUrls[rawUrl] = true;
+            asyncTasks.push(resolveHealthyPixeldrain(rawUrl).then(function(pUrl) {
+                if (pUrl) servers.push({ serverName: 'Pixeldrain', displayName: 'Pixeldrain', url: pUrl, priority: 2, headers: { 'User-Agent': USER_AGENT } });
+            }).catch(function() {}));
+        }
 
         var pxlMatch = gText.match(/var\s+pxl\s*=\s*['"](https?:\/\/[^'"]*\/u\/([a-zA-Z0-9_-]+))['"]/i) ||
                        gText.match(/var\s+pxl\s*=\s*['"](https?:\/\/[^'"]*pixeldrain[^'"]*)['"]/i);
-        if (pxlMatch) {
-            var rawPxl = pxlMatch[1];
-            var pxlDirect = rawPxl.replace(/\/u\/([a-zA-Z0-9_-]+)/, '/api/file/$1?download')
-                                  .replace('pixeldrain.dev', 'pixeldrain.com');
-            if (!DEFUNCT_OR_AD_REGEX.test(pxlDirect)) {
-                (function(pUrl) {
-                    asyncTasks.push(analyzeCloudStreamHealth(pUrl).then(function(ok) {
-                        if (ok) servers.push({ serverName: 'Pixeldrain', displayName: 'Pixeldrain', url: pUrl, priority: 2, headers: { 'User-Agent': USER_AGENT } });
-                    }).catch(function() {}));
-                })(pxlDirect);
-            }
-            seenUrls[rawPxl] = true;
-            seenUrls[pxlDirect] = true;
-        }
+        if (pxlMatch) pushPixeldrain(pxlMatch[1]);
 
         var aRegex = /<a[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
         var match;
@@ -358,14 +397,7 @@ async function resolveHubCloud(hubUrl) {
                     }).catch(function() {}));
                 })(href);
             } else if (label.indexOf('PixelServer') >= 0 || href.indexOf('pixeldrain') >= 0) {
-                if (href.indexOf('negn6f') >= 0) continue;
-                var directPxl = href.replace(/\/u\/([a-zA-Z0-9_-]+)/, '/api/file/$1?download')
-                                    .replace('pixeldrain.dev', 'pixeldrain.com');
-                (function(pUrl) {
-                    asyncTasks.push(analyzeCloudStreamHealth(pUrl).then(function(ok) {
-                        if (ok) servers.push({ serverName: 'Pixeldrain', displayName: 'Pixeldrain', url: pUrl, priority: 2, headers: { 'User-Agent': USER_AGENT } });
-                    }).catch(function() {}));
-                })(directPxl);
+                pushPixeldrain(href);
             } else if (label.indexOf('ZipDisk') >= 0 || href.indexOf('workers.dev') >= 0) {
                 (function(zh) {
                     asyncTasks.push(analyzeCloudStreamHealth(zh).then(function(ok) {
@@ -395,7 +427,7 @@ async function resolveFastDlOne(fastDlUrl) {
         var setCookie = pageRes.headers && (pageRes.headers.get('set-cookie') || '');
         var cookieHeader = setCookie ? setCookie.split(',').map(function(c) { return c.split(';')[0].trim(); }).filter(Boolean).join('; ') : '';
         var pageHtml = await pageRes.text();
-        if (!pageHtml || /cf-turnstile|challenges\.cloudflare\.com/i.test(pageHtml)) return null;
+        if (isHumanChallengeHtml(pageHtml)) return null;
 
         var dlMatch = pageHtml.match(/href="([^"]*dl\.php[^"]+)"/i);
         if (!dlMatch) return null;
@@ -436,6 +468,72 @@ async function resolveFastDlOne(fastDlUrl) {
     return null;
 }
 
+function extractNexdriveFromHtml(html, isMovie, seasonNum, episodeNum) {
+    if (!html || isHumanChallengeHtml(html)) return null;
+
+    var pageTitleMatch = html.match(/<title>([\s\S]*?)<\/title>/i) || html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
+    var pageTitle = pageTitleMatch ? pageTitleMatch[1].replace(/<[^>]+>/g, '').trim() : '';
+    var nexQuality = pageTitle ? parseQualityFromText(pageTitle) : null;
+
+    var fastDlLinks = [];
+    var aRegex = /<a[^>]+href="([^"]*fast-dl\.[a-z0-9]+[^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
+    var m;
+    while ((m = aRegex.exec(html)) !== null) fastDlLinks.push(m[1].replace(/&amp;/g, '&'));
+
+    var hubUrls = [];
+    var hcRegex = /https?:\/\/[^\s"'<>]*(?:hubcloud|hubdrive)[^\s"'<>]*/gi;
+    var hm;
+    while ((hm = hcRegex.exec(html)) !== null) {
+        if (hubUrls.indexOf(hm[0]) === -1) hubUrls.push(hm[0]);
+    }
+
+    if (fastDlLinks.length === 0 && hubUrls.length === 0) return null;
+
+    var directFastDl = null;
+    if (fastDlLinks.length > 0) {
+        if (isMovie) {
+            directFastDl = fastDlLinks[0];
+        } else {
+            var epIndex = episodeNum - 1;
+            directFastDl = (epIndex >= 0 && epIndex < fastDlLinks.length) ? fastDlLinks[epIndex] : fastDlLinks[0];
+        }
+    }
+
+    return {
+        directFastDl: directFastDl,
+        hubUrls: hubUrls.slice(0, 2),
+        quality: nexQuality,
+        pageTitle: pageTitle
+    };
+}
+
+async function resolveNexdriveResult(nexRes) {
+    if (!nexRes) return [];
+    if (nexRes.directFastDl) {
+        var cdn = await resolveFastDlOne(nexRes.directFastDl);
+        if (cdn) {
+            return [{
+                serverName: 'Fast-DL',
+                displayName: '10Gbps Google CDN',
+                url: cdn,
+                quality: nexRes.quality,
+                pageTitle: nexRes.pageTitle,
+                priority: 1,
+                headers: { 'User-Agent': USER_AGENT }
+            }];
+        }
+    }
+    if (nexRes.hubUrls && nexRes.hubUrls.length > 0) {
+        var hubBatches = await Promise.all(nexRes.hubUrls.map(function(hUrl) {
+            return resolveHubCloud(hUrl).then(function(srvs) {
+                return srvs.map(function(s) { return Object.assign({}, s, { quality: nexRes.quality, pageTitle: nexRes.pageTitle }); });
+            }).catch(function() { return []; });
+        }));
+        return Array.prototype.concat.apply([], hubBatches);
+    }
+    return [];
+}
+
 async function resolveNexdrive(nexdriveUrl, isMovie, seasonNum, episodeNum) {
     try {
         var html = '';
@@ -443,29 +541,7 @@ async function resolveNexdrive(nexdriveUrl, isMovie, seasonNum, episodeNum) {
             var res = await safeFetch(nexdriveUrl, { headers: { 'User-Agent': USER_AGENT, 'Referer': BASE_URL + '/' } }, 4500);
             if (res.ok) html = await res.text();
         } catch (_) {}
-
-        if (!html || /cf-turnstile|challenges\.cloudflare\.com|Just a moment\.\.\./i.test(html)) {
-            return null;
-        }
-
-        var pageTitleMatch = html.match(/<title>([\s\S]*?)<\/title>/i) || html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
-        var pageTitle = pageTitleMatch ? pageTitleMatch[1].replace(/<[^>]+>/g, '').trim() : '';
-        var nexQuality = pageTitle ? parseQualityFromText(pageTitle) : null;
-
-        var fastDlLinks = [];
-        var aRegex = /<a[^>]+href="([^"]*fast-dl\.one[^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
-        var m;
-        while ((m = aRegex.exec(html)) !== null) fastDlLinks.push(m[1].replace(/&amp;/g, '&'));
-
-        if (fastDlLinks.length === 0) {
-            var vcloudMatch = html.match(/https?:\/\/[^\s"'<>]*(?:vcloud|hubcloud)[^\s"'<>]*/gi);
-            if (vcloudMatch && vcloudMatch.length > 0) return { hubUrls: vcloudMatch.slice(0, 2), quality: nexQuality, pageTitle: pageTitle };
-            return null;
-        }
-
-        if (isMovie) return { directFastDl: fastDlLinks[0], quality: nexQuality, pageTitle: pageTitle };
-        var epIndex = episodeNum - 1;
-        return { directFastDl: (epIndex >= 0 && epIndex < fastDlLinks.length) ? fastDlLinks[epIndex] : fastDlLinks[0], quality: nexQuality, pageTitle: pageTitle };
+        return extractNexdriveFromHtml(html, isMovie, seasonNum, episodeNum);
     } catch (_) {
         return null;
     }
@@ -486,67 +562,76 @@ function hasRelevantVegamoviesResult(results, query) {
     return false;
 }
 
+function extractVegamoviesArticles(html) {
+    var articles = (html || '').match(/<article[\s\S]*?<\/article>/gi) || [];
+    var results = [];
+    for (var i = 0; i < articles.length; i++) {
+        var art = articles[i];
+        var linkMatch = art.match(/href="([^"]+)"/);
+        var titleMatch = art.match(/title="([^"]+)"/) || art.match(/alt="([^"]+)"/);
+        if (linkMatch && titleMatch) {
+            var rawTitle = titleMatch[1].replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').replace(/&#039;/g, "'").replace(/&quot;/g, '"').trim();
+            results.push({ url: linkMatch[1], title: rawTitle, clean: cleanTitle(rawTitle) });
+        }
+    }
+    return results;
+}
+
 async function searchVegamoviesOnBase(currentBase, query) {
     try {
         var normBase = String(currentBase || '').replace(/\/+$/, '');
-        var html = '';
+        var postBody = 'do=search&subaction=search&story=' + encodeURIComponent(query) + '&titleonly=3';
+        var postRes = await safeFetch(normBase + '/index.php?do=search', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': USER_AGENT, 'Referer': normBase + '/' },
+            body: postBody,
+            redirect: 'manual'
+        }, 4200);
+        if (postRes && postRes.status >= 300 && postRes.status < 400) {
+            var loc = postRes.headers && (postRes.headers.get('location') || postRes.headers.get('Location'));
+            if (loc) {
+                var redirOriginMatch = loc.match(/^(https?:\/\/[^\/]+)/i);
+                var redirBase = redirOriginMatch ? redirOriginMatch[1] : normBase;
+                postRes = await safeFetch(redirBase + '/index.php?do=search', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': USER_AGENT, 'Referer': redirBase + '/' },
+                    body: postBody
+                }, 4200);
+                normBase = redirBase;
+            }
+        }
+        var postHtml = (postRes && postRes.ok) ? await postRes.text() : '';
+        var isSiteReachable = !!(postRes && postRes.ok && postHtml.length > 500 && !isHumanChallengeHtml(postHtml));
+        var postResults = extractVegamoviesArticles(postHtml);
+        if (hasRelevantVegamoviesResult(postResults, query)) {
+            return { reachable: true, results: postResults };
+        }
 
         var getDleRes = await safeFetch(normBase + '/index.php?do=search&subaction=search&story=' + encodeURIComponent(query), {
             headers: { 'User-Agent': USER_AGENT, 'Referer': normBase + '/' }
-        }, 4200);
-        if (getDleRes && getDleRes.ok) html = await getDleRes.text();
-
-        if (!html || html.indexOf('<article') === -1) {
-            var postBody = 'do=search&subaction=search&story=' + encodeURIComponent(query) + '&titleonly=3';
-            var postRes = await safeFetch(normBase + '/index.php?do=search', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': USER_AGENT, 'Referer': normBase + '/' },
-                body: postBody,
-                redirect: 'manual'
-            }, 3500);
-            if (postRes && postRes.status >= 300 && postRes.status < 400) {
-                var loc = postRes.headers && (postRes.headers.get('location') || postRes.headers.get('Location'));
-                if (loc) {
-                    var redirOriginMatch = loc.match(/^(https?:\/\/[^\/]+)/i);
-                    var redirBase = redirOriginMatch ? redirOriginMatch[1] : normBase;
-                    postRes = await safeFetch(redirBase + '/index.php?do=search', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': USER_AGENT, 'Referer': redirBase + '/' },
-                        body: postBody
-                    }, 3500);
-                    normBase = redirBase;
-                }
-            }
-            if (postRes && postRes.ok) html = await postRes.text();
+        }, 3800);
+        var getHtml = (getDleRes && getDleRes.ok) ? await getDleRes.text() : '';
+        if (getDleRes && getDleRes.ok && getHtml.length > 500 && !isHumanChallengeHtml(getHtml)) isSiteReachable = true;
+        var getResults = extractVegamoviesArticles(getHtml);
+        if (hasRelevantVegamoviesResult(getResults, query)) {
+            return { reachable: true, results: getResults };
         }
 
-        if (!html || html.indexOf('<article') === -1) {
-            var wpRes = await safeFetch(normBase + '/?s=' + encodeURIComponent(query), {
-                headers: { 'User-Agent': USER_AGENT, 'Referer': normBase + '/' }
-            }, 3500);
-            if (wpRes && wpRes.ok) html = await wpRes.text();
+        if (isSiteReachable) {
+            return { reachable: true, results: postResults.length > 0 ? postResults : getResults };
         }
 
-        var articles = (html || '').match(/<article[\s\S]*?<\/article>/gi) || [];
-        if (articles.length === 0) {
-            // Confirm server responded cleanly with non-CF HTML page (not timed out / blocked)
-            var isSiteOk = html && html.length > 1000 && !/Just a moment\.\.\.|cf-turnstile|challenges\.cloudflare\.com/i.test(html);
-            return isSiteOk ? { reachable: true, results: [] } : null;
+        var wpRes = await safeFetch(normBase + '/?s=' + encodeURIComponent(query), {
+            headers: { 'User-Agent': USER_AGENT, 'Referer': normBase + '/' }
+        }, 3200);
+        var wpHtml = (wpRes && wpRes.ok) ? await wpRes.text() : '';
+        if (wpRes && wpRes.ok && wpHtml.length > 500 && !isHumanChallengeHtml(wpHtml)) isSiteReachable = true;
+        var wpResults = extractVegamoviesArticles(wpHtml);
+        if (hasRelevantVegamoviesResult(wpResults, query)) {
+            return { reachable: true, results: wpResults };
         }
 
-        var results = [];
-        for (var i = 0; i < articles.length; i++) {
-            var art = articles[i];
-            var linkMatch = art.match(/href="([^"]+)"/);
-            var titleMatch = art.match(/title="([^"]+)"/) || art.match(/alt="([^"]+)"/);
-            if (linkMatch && titleMatch) {
-                var rawTitle = titleMatch[1].replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').replace(/&#039;/g, "'").replace(/&quot;/g, '"').trim();
-                results.push({ url: linkMatch[1], title: rawTitle, clean: cleanTitle(rawTitle) });
-            }
-        }
-        return hasRelevantVegamoviesResult(results, query)
-            ? { reachable: true, results: results }
-            : { reachable: true, results: [] };
+        return isSiteReachable ? { reachable: true, results: wpResults } : null;
     } catch (_) {
         return null;
     }
@@ -554,8 +639,11 @@ async function searchVegamoviesOnBase(currentBase, query) {
 
 async function searchVegamovies(query) {
     var primaryAttempt = await searchVegamoviesOnBase(BASE_URL, query);
-    if (primaryAttempt && primaryAttempt.reachable) {
+    if (primaryAttempt && primaryAttempt.results && primaryAttempt.results.length > 0) {
         return primaryAttempt.results;
+    }
+    if (primaryAttempt && primaryAttempt.reachable) {
+        return [];
     }
 
     var otherBases = BACKUP_URLS.filter(function(b) { return b !== BASE_URL; });
@@ -564,7 +652,9 @@ async function searchVegamovies(query) {
         if (dynRes.ok) {
             var dynData = await dynRes.json();
             var dynBase = dynData && (dynData.vegamovies || dynData['1vegamovies']);
-            if (dynBase && dynBase !== BASE_URL && otherBases.indexOf(dynBase) === -1) otherBases.unshift(dynBase);
+            if (dynBase && dynBase !== BASE_URL && dynBase.indexOf('1vegamovies.shop') === -1 && otherBases.indexOf(dynBase) === -1) {
+                otherBases.unshift(dynBase);
+            }
         }
     } catch (_) {}
 
@@ -572,7 +662,7 @@ async function searchVegamovies(query) {
     try {
         var hit = await Promise.any(otherBases.map(async function(b) {
             var r = await searchVegamoviesOnBase(b, query);
-            if (!r || !r.reachable) throw new Error('unreachable');
+            if (!r || !r.results || r.results.length === 0) throw new Error('empty');
             return r.results;
         }));
         return hit || [];
@@ -584,37 +674,19 @@ async function searchVegamovies(query) {
 async function resolveVgmlinks(vgmUrl, isMovie, seasonNum, episodeNum) {
     try {
         var pageHtml = '';
-        var res = await safeFetch(vgmUrl, { headers: { 'User-Agent': USER_AGENT, 'Referer': BASE_URL + '/' } }, 2800);
+        var res = await safeFetch(vgmUrl, { headers: { 'User-Agent': USER_AGENT, 'Referer': BASE_URL + '/' } }, 3500);
         if (res.ok) pageHtml = await res.text();
-        if (!pageHtml || /cf-turnstile|g-recaptcha|challenges\.cloudflare\.com|Just a moment\.\.\./i.test(pageHtml)) {
-            return [];
-        }
+        if (isHumanChallengeHtml(pageHtml)) return [];
 
         var nexMatch = pageHtml.match(/https?:\/\/[^\s"'<>]*nexdrive[^\s"'<>]*/i);
         if (nexMatch) {
             var nexRes = await resolveNexdrive(nexMatch[0], isMovie, seasonNum, episodeNum);
-            if (nexRes && nexRes.directFastDl) {
-                var cdn = await resolveFastDlOne(nexRes.directFastDl);
-                if (cdn) {
-                    return [{
-                        serverName: 'Fast-DL',
-                        displayName: '10Gbps Google CDN',
-                        url: cdn,
-                        quality: nexRes.quality,
-                        pageTitle: nexRes.pageTitle,
-                        priority: 1,
-                        headers: { 'User-Agent': USER_AGENT }
-                    }];
-                }
-            } else if (nexRes && nexRes.hubUrls) {
-                var hubBatches = await Promise.all(nexRes.hubUrls.map(function(hUrl) {
-                    return resolveHubCloud(hUrl).then(function(srvs) {
-                        return srvs.map(function(s) { return Object.assign({}, s, { quality: nexRes.quality, pageTitle: nexRes.pageTitle }); });
-                    }).catch(function() { return []; });
-                }));
-                return Array.prototype.concat.apply([], hubBatches);
-            }
+            var nexStreams = await resolveNexdriveResult(nexRes);
+            if (nexStreams.length > 0) return nexStreams;
         }
+
+        var directGenRes = extractNexdriveFromHtml(pageHtml, isMovie, seasonNum, episodeNum);
+        return await resolveNexdriveResult(directGenRes);
     } catch (_) {}
     return [];
 }
@@ -656,14 +728,30 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
     var preSubsPromise = queryVdrkSubtitles(tmdbId, isMovie, sNum, eNum);
     var meta = await resolveMetadata(tmdbId, mediaType, extraArgs);
     var searchTitle = meta.title.replace(/[^\w\s]/g, ' ').replace(/\s+/g, ' ').trim();
+    var shortSubTitle = meta.title.indexOf(':') >= 0
+        ? meta.title.split(':')[0].replace(/[^\w\s]/g, ' ').replace(/\s+/g, ' ').trim()
+        : '';
 
-    var initParallel = await Promise.all([
-        searchVegamovies(searchTitle),
-        preSubsPromise
-    ]);
-    var candidates = initParallel[0];
+    var searchCalls = [searchVegamovies(searchTitle)];
+    if (!isMovie) searchCalls.unshift(searchVegamovies(searchTitle + ' Season ' + sNum));
+    var parallelCalls = [Promise.all(searchCalls), preSubsPromise];
+    var initParallel = await Promise.all(parallelCalls);
+    var candidates = [];
+    var seenCandUrls = {};
+    for (var sb = 0; sb < initParallel[0].length; sb++) {
+        var batchC = initParallel[0][sb] || [];
+        for (var ci = 0; ci < batchC.length; ci++) {
+            if (batchC[ci] && batchC[ci].url && !seenCandUrls[batchC[ci].url]) {
+                seenCandUrls[batchC[ci].url] = true;
+                candidates.push(batchC[ci]);
+            }
+        }
+    }
     var subtitleList = initParallel[1];
 
+    if (candidates.length === 0 && shortSubTitle && shortSubTitle !== searchTitle) {
+        candidates = await searchVegamovies(shortSubTitle);
+    }
     if (candidates.length === 0) {
         var firstWord = searchTitle.split(' ')[0];
         if (firstWord && firstWord.length > 3) candidates = await searchVegamovies(firstWord);
@@ -757,16 +845,16 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
         var postRes = await safeFetch(selected.url, { headers: DEFAULT_HEADERS }, 4500);
         if (postRes.ok) postHtml = await postRes.text();
     } catch (_) {}
-    if (!postHtml || /cf-turnstile|challenges\.cloudflare\.com|Just a moment\.\.\./i.test(postHtml)) return [];
+    if (isHumanChallengeHtml(postHtml)) return [];
 
     var audioInfo = parseAudiosFromText(selected.title + ' ' + postHtml.slice(0, 4000));
-    var streamPromises = [];
+    var streamTasks = [];
     var seenStreamKeys = {};
 
     var aRegex = /<a[^>]+href="([^"]*(?:nexdrive|v-?cloud|fast-dl|hubcloud|vgmlinks)[^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
     var m;
     var linkCount = 0;
-    while ((m = aRegex.exec(postHtml)) !== null && linkCount < 6) {
+    while ((m = aRegex.exec(postHtml)) !== null && linkCount < 4) {
         var href = m[1].replace(/&amp;/g, '&');
         var label = m[2].replace(/<[^>]+>/g, '').trim();
         var linkQuality = extractQualityFromContext(postHtml, m.index, label);
@@ -774,64 +862,49 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
 
         if (href.indexOf('nexdrive') >= 0) {
             (function(nexUrl, quality) {
-                streamPromises.push(
-                    resolveNexdrive(nexUrl, isMovie, sNum, eNum).then(async function(result) {
-                        if (!result) return [];
-                        var effectiveQuality = (result && result.quality) ? result.quality : (quality || '1080p');
-                        if (result.directFastDl) {
-                            var directCdn = await resolveFastDlOne(result.directFastDl);
-                            if (directCdn) {
-                                return [{
-                                    serverName: 'Fast-DL',
-                                    displayName: '10Gbps Google CDN',
-                                    url: directCdn,
-                                    quality: effectiveQuality,
-                                    pageTitle: result.pageTitle,
-                                    priority: 1,
-                                    headers: { 'User-Agent': USER_AGENT }
-                                }];
-                            }
-                        } else if (result.hubUrls && result.hubUrls.length > 0) {
-                            var hubBatches = await Promise.all(result.hubUrls.map(function(hUrl) {
-                                return resolveHubCloud(hUrl).then(function(srvs) {
-                                    return srvs.map(function(s) { return Object.assign({}, s, { quality: effectiveQuality, pageTitle: result.pageTitle }); });
-                                }).catch(function() { return []; });
-                            }));
-                            return Array.prototype.concat.apply([], hubBatches);
-                        }
-                        return [];
-                    })
-                );
+                streamTasks.push(function() {
+                    return resolveNexdrive(nexUrl, isMovie, sNum, eNum).then(async function(result) {
+                        var srvs = await resolveNexdriveResult(result);
+                        return srvs.map(function(s) {
+                            return Object.assign({}, s, { quality: s.quality || quality || '1080p' });
+                        });
+                    });
+                });
             })(href, linkQuality);
         } else if (href.indexOf('vgmlinks') >= 0) {
             (function(vgmUrl, quality) {
-                streamPromises.push(
-                    resolveVgmlinks(vgmUrl, isMovie, sNum, eNum).then(function(servers) {
+                streamTasks.push(function() {
+                    return resolveVgmlinks(vgmUrl, isMovie, sNum, eNum).then(function(servers) {
                         return servers.map(function(s) { return Object.assign({}, s, { quality: s.quality || quality || '1080p' }); });
-                    })
-                );
+                    });
+                });
             })(href, linkQuality);
-        } else if (href.indexOf('fast-dl.one') >= 0) {
+        } else if (href.indexOf('fast-dl.') >= 0) {
             (function(fdlUrl, quality) {
-                streamPromises.push(
-                    resolveFastDlOne(fdlUrl).then(function(directCdn) {
+                streamTasks.push(function() {
+                    return resolveFastDlOne(fdlUrl).then(function(directCdn) {
                         if (!directCdn) return [];
                         return [{ serverName: 'Fast-DL', displayName: '10Gbps Google CDN', url: directCdn, quality: quality || '1080p', priority: 1, headers: { 'User-Agent': USER_AGENT } }];
-                    })
-                );
+                    });
+                });
             })(href, linkQuality);
         } else if (href.indexOf('vcloud') >= 0 || href.indexOf('v-cloud') >= 0 || href.indexOf('hubcloud') >= 0) {
             (function(hubUrl, quality) {
-                streamPromises.push(
-                    resolveHubCloud(hubUrl).then(function(servers) {
+                streamTasks.push(function() {
+                    return resolveHubCloud(hubUrl).then(function(servers) {
                         return servers.map(function(s) { return Object.assign({}, s, { quality: s.quality || quality || '1080p' }); });
-                    })
-                );
+                    });
+                });
             })(href, linkQuality);
         }
     }
 
-    var resolvedBatches = await Promise.all(streamPromises);
+    var resolvedBatches = [];
+    for (var ti = 0; ti < streamTasks.length; ti += 2) {
+        var taskBatch = streamTasks.slice(ti, ti + 2).map(function(fn) { return fn().catch(function() { return []; }); });
+        var batchOut = await Promise.all(taskBatch);
+        for (var bo = 0; bo < batchOut.length; bo++) resolvedBatches.push(batchOut[bo]);
+    }
     var finalStreams = [];
 
     for (var b = 0; b < resolvedBatches.length; b++) {

@@ -497,6 +497,7 @@ function stripReleaseMetadata(t) {
     return String(t || '')
         .replace(/\[[^\]]*\]/g, ' ')
         .replace(/\([^\)]*\)/g, ' ')
+        .replace(/\b(?:extended|director'?s?|theatrical|unrated|special|deluxe|collectors?|ultimate|uncut)\s+(?:cut|edition|version)\b|\b(?:remastered|extended\s*cut|unrated|imax\s*edition|(?:hindi|tamil|telugu|malayalam|kannada|english|bengali|marathi|punjabi)\s+(?:extended\s*cut|cut|version|dub(?:bed)?))\b/gi, ' ')
         .replace(/\b(?:480p|720p|1080p|2160p|4k|uhd|fhd|hd|sd|dual\s*audio|multi\s*audio|bluray|web-?dl|webrip|hdrip|esub|x264|x265|hevc|season\s*\d+|s\d+)\b[\s\S]*/i, '');
 }
 

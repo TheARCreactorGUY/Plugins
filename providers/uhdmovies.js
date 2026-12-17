@@ -9,8 +9,9 @@
 /* =========================================================================
    CONFIG BLOCK: If site changes domain, update ONLY the URLs in this block.
    ========================================================================= */
-var BASE_URL = 'https://uhdmovies.ceo';
+var BASE_URL = 'https://uhdmovies.forum';
 var BACKUP_URLS = [
+    'https://uhdmovies.forum',
     'https://uhdmovies.ceo',
     'https://uhdmovies.beauty',
     'https://uhdmovies.us.org'
@@ -377,19 +378,29 @@ async function resolveNaukriAdda(sidUrl) {
 
 async function analyzeCloudStreamHealth(streamUrl) {
     if (!streamUrl || typeof streamUrl !== 'string' || !/^https?:\/\//i.test(streamUrl)) return false;
+    if (/\.zip(?:$|\?)|negn6f/i.test(streamUrl)) return false;
     try {
-        var probeRes = await safeFetch(streamUrl, {
+        var reqOpts = {
             method: 'GET',
             headers: { 'User-Agent': USER_AGENT, 'Range': 'bytes=0-63' },
             redirect: 'follow'
-        }, 4500);
+        };
+        var probeRes = await safeFetch(streamUrl, reqOpts, 4500);
+        if (probeRes && probeRes.status === 429) {
+            try { if (probeRes.body && typeof probeRes.body.cancel === 'function') probeRes.body.cancel(); } catch (_) {}
+            await new Promise(function(r) { setTimeout(r, 350); });
+            probeRes = await safeFetch(streamUrl, reqOpts, 4500);
+        }
         try { if (probeRes && probeRes.body && typeof probeRes.body.cancel === 'function') probeRes.body.cancel(); } catch (_) {}
 
-        if (probeRes.status < 200 || probeRes.status >= 400) {
+        if (!probeRes || probeRes.status < 200 || probeRes.status >= 400) {
             return false;
         }
         var cType = (probeRes.headers && (probeRes.headers.get('content-type') || probeRes.headers.get('Content-Type'))) || '';
         var lowerCt = cType.toLowerCase();
+        if (lowerCt.indexOf('application/zip') >= 0 || lowerCt.indexOf('application/x-zip') >= 0 || lowerCt.indexOf('application/x-rar') >= 0) {
+            return false;
+        }
         if ((lowerCt.indexOf('text/') >= 0 || lowerCt.indexOf('application/json') >= 0) &&
             (probeRes.status === 200 || probeRes.status === 206)) {
             return false;
@@ -398,6 +409,17 @@ async function analyzeCloudStreamHealth(streamUrl) {
     } catch (_) {
         return false;
     }
+}
+
+async function resolveHealthyPixeldrain(rawPxl) {
+    if (!rawPxl || rawPxl.indexOf('negn6f') >= 0) return null;
+    var baseDirect = rawPxl.replace(/\/u\/([a-zA-Z0-9_-]+)/, '/api/file/$1?download');
+    var hosts = ['pixeldrain.dev', 'pixeldrain.net', 'pixeldrain.com'];
+    for (var hi = 0; hi < hosts.length; hi++) {
+        var swapped = baseDirect.replace(/pixeldrain\.[a-z]+/i, hosts[hi]);
+        if (await analyzeCloudStreamHealth(swapped)) return swapped;
+    }
+    return null;
 }
 
 async function resolveDriveSeed(driveSeedRUrl) {
@@ -431,46 +453,66 @@ async function resolveDriveSeed(driveSeedRUrl) {
                       html6.match(/href=['"](https:\/\/[^'"]*video-gen[^'"]+)['"]/i) ||
                       html6.match(/href=['"](https:\/\/[^'"]*cdn\.video-[^'"]+)['"]/i) ||
                       html6.match(/href=['"](https:\/\/[^'"]*googleusercontent\.com\/[^'"]+)['"]/i);
-    if (!instantMatch) throw new Error('Instant Download link not found');
-    return { instantUrl: instantMatch[1], fileUrl: fileUrl };
+    var pxlMatch = html6.match(/href=['"](https?:\/\/[^'"]*pixeldrain\.[^'"]+\/(?:u|api\/file)\/[a-zA-Z0-9_-]+[^'"]*)['"]/i);
+    var r2Match = html6.match(/href=['"](https?:\/\/[^'"]*(?:r2\.cloudflarestorage\.com|\.r2\.dev|workers\.dev)\/[^'"]+)['"]/i);
+    if (!instantMatch && !pxlMatch && !r2Match) throw new Error('Instant Download link not found');
+    return {
+        instantUrl: instantMatch ? instantMatch[1] : '',
+        pixeldrainUrl: pxlMatch ? pxlMatch[1] : '',
+        directUrl: r2Match ? r2Match[1] : '',
+        fileUrl: fileUrl
+    };
 }
 
 async function resolveDriveSeedMedia(seedInfo) {
-    if (!seedInfo || !seedInfo.instantUrl) throw new Error('Instant Download link not found');
+    if (!seedInfo || (!seedInfo.instantUrl && !seedInfo.pixeldrainUrl && !seedInfo.directUrl)) {
+        throw new Error('Instant Download link not found');
+    }
     var instantUrl = seedInfo.instantUrl;
     var fileUrl = seedInfo.fileUrl;
 
-    if (instantUrl.indexOf('googleusercontent.com') !== -1) {
-        if (await analyzeCloudStreamHealth(instantUrl)) return instantUrl;
+    if (instantUrl) {
+        if (instantUrl.indexOf('googleusercontent.com') !== -1) {
+            if (await analyzeCloudStreamHealth(instantUrl)) return instantUrl;
+        } else {
+            try {
+                var resp7 = await safeFetch(instantUrl, {
+                    headers: { 'User-Agent': USER_AGENT, 'Referer': fileUrl },
+                    redirect: 'manual'
+                }, 5000);
+                var loc7 = resp7.headers && (resp7.headers.get('location') || resp7.headers.get('Location'));
+                var finalUrl7 = loc7 || resp7.url || '';
+
+                var streamUrl = null;
+                if (finalUrl7.indexOf('?url=') !== -1) {
+                    var candidateUrl = decodeURIComponent(finalUrl7.split('?url=')[1].split('&')[0]);
+                    if (/^https?:\/\//i.test(candidateUrl)) streamUrl = candidateUrl;
+                }
+                if (!streamUrl && finalUrl7.indexOf('googleusercontent.com') !== -1 && /^https?:\/\//i.test(finalUrl7)) {
+                    streamUrl = finalUrl7;
+                }
+                if (!streamUrl) {
+                    var html7 = await resp7.text();
+                    var urlParamMatch = html7.match(/['"](https:\/\/[^'"]*googleusercontent\.com\/[^'"]+)['"]/i) ||
+                                        html7.match(/href=['"](https:\/\/[^'"]*googleusercontent\.com\/[^'"]+)['"]/i);
+                    if (urlParamMatch) streamUrl = urlParamMatch[1];
+                    else if (finalUrl7 !== instantUrl && /^https?:\/\//i.test(finalUrl7)) streamUrl = finalUrl7;
+                }
+                if (streamUrl && /^https?:\/\//i.test(streamUrl) && await analyzeCloudStreamHealth(streamUrl)) {
+                    return streamUrl;
+                }
+            } catch (_) {}
+        }
     }
 
-    var resp7 = await safeFetch(instantUrl, {
-        headers: { 'User-Agent': USER_AGENT, 'Referer': fileUrl },
-        redirect: 'manual'
-    }, 5000);
-    var loc7 = resp7.headers && (resp7.headers.get('location') || resp7.headers.get('Location'));
-    var finalUrl7 = loc7 || resp7.url || '';
-
-    var streamUrl = null;
-    if (finalUrl7.indexOf('?url=') !== -1) {
-        var candidateUrl = decodeURIComponent(finalUrl7.split('?url=')[1].split('&')[0]);
-        if (/^https?:\/\//i.test(candidateUrl)) streamUrl = candidateUrl;
+    if (seedInfo.directUrl && await analyzeCloudStreamHealth(seedInfo.directUrl)) {
+        return seedInfo.directUrl;
     }
-    if (!streamUrl && finalUrl7.indexOf('googleusercontent.com') !== -1 && /^https?:\/\//i.test(finalUrl7)) {
-        streamUrl = finalUrl7;
+    if (seedInfo.pixeldrainUrl) {
+        var healthyPxl = await resolveHealthyPixeldrain(seedInfo.pixeldrainUrl);
+        if (healthyPxl) return healthyPxl;
     }
-    if (!streamUrl) {
-        var html7 = await resp7.text();
-        var urlParamMatch = html7.match(/['"](https:\/\/[^'"]*googleusercontent\.com\/[^'"]+)['"]/i) ||
-                            html7.match(/href=['"](https:\/\/[^'"]*googleusercontent\.com\/[^'"]+)['"]/i);
-        if (urlParamMatch) streamUrl = urlParamMatch[1];
-        else if (finalUrl7 !== instantUrl && /^https?:\/\//i.test(finalUrl7)) streamUrl = finalUrl7;
-    }
-
-    if (!streamUrl || !/^https?:\/\//i.test(streamUrl)) throw new Error('Google CDN stream URL not extracted');
-    var isHealthy = await analyzeCloudStreamHealth(streamUrl);
-    if (!isHealthy) throw new Error('Unhealthy cloud stream URL');
-    return streamUrl;
+    throw new Error('Unhealthy cloud stream URL');
 }
 
 function extractMovieLinks(html, postTitle) {
