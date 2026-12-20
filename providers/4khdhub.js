@@ -105,8 +105,8 @@ function parseAudiosFromText(text) {
     }
 
     if (isMultiCue || distinct.length > 1) {
-        var langJoin = distinct.length > 0 ? distinct.join(' · ') : 'MULTI';
-        return { isMulti: true, primary: 'Multi', tag: 'MULTI', badge: '[MULTI] [' + langJoin + ']' };
+        var badge = distinct.length > 0 ? ('[MULTI] [' + distinct.join(' · ') + ']') : '[MULTI]';
+        return { isMulti: true, primary: 'Multi', tag: 'MULTI', badge: badge };
     }
     if (distinct.length === 1) {
         var tag = distinct[0];

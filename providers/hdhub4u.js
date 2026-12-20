@@ -330,7 +330,7 @@ async function searchTypesense(query, activeBase, useRelevanceSort) {
                      '&query_by=' + encodeURIComponent('post_title,category,stars,director,imdb_id') +
                      '&query_by_weights=' + encodeURIComponent('4,2,2,2,4') +
                      (useRelevanceSort ? '' : ('&sort_by=' + encodeURIComponent('sort_by_date:desc'))) +
-                     '&limit=25&highlight_fields=none&use_cache=true&page=1';
+                     '&per_page=25&highlight_fields=none&use_cache=true&page=1';
 
         var res = await safeFetch(TYPESENSE_SEARCH_URL + '?' + params, {
             headers: { 'User-Agent': USER_AGENT, 'Referer': activeBase + '/search.html?q=' + encodeURIComponent(cleanQ), 'Origin': activeBase }
@@ -529,8 +529,7 @@ async function unwrapHdhubIntermediary(rawUrl) {
                 return selectBalancedByQuality(allTierLinks, 8).map(function(x) { return x.url; });
             }
 
-            var combined = cdnLinks.slice(0, 1).concat(cloudLinks.slice(0, 2));
-            if (combined.length === 0) combined = driveLinks.slice(0, 2);
+            var combined = cloudLinks.slice(0, 2).concat(driveLinks.slice(0, 2)).concat(cdnLinks.slice(0, 2));
             return combined;
         } catch (_) {
             return [];
@@ -1012,7 +1011,7 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
             var href = m[1];
             if (seenMovieUrls[href]) continue;
             var label = m[2].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
-            if (/how-to-download|tutorial|telegram|join|\bsample\b|watch\s*onl[i1]ne|trailer|teaser/i.test(label) || /how-to-download/i.test(href)) continue;
+            if (/how-to-download|tutorial|telegram|join|\bsample\b|watch\s*onl[i1]ne|^watch$|trailer|teaser/i.test(label) || /how-to-download/i.test(href)) continue;
             if (/search-recover\.php/i.test(href)) continue;
 
             if (href.indexOf('hubdrive.') >= 0 || href.indexOf('hubcloud.') >= 0 ||
@@ -1076,7 +1075,7 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
             var eHref = m[1];
             if (seenEpUrls[eHref]) continue;
             var eLabel = m[2].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
-            if (/how-to-download|tutorial|telegram|join|\bsample\b|watch\s*onl[i1]ne|trailer|teaser/i.test(eLabel) || /how-to-download/i.test(eHref)) continue;
+            if (/how-to-download|tutorial|telegram|join|\bsample\b|watch\s*onl[i1]ne|^watch$|trailer|teaser/i.test(eLabel) || /how-to-download/i.test(eHref)) continue;
             if (/\b(?:pack|zip|batch)\b|\[\s*[0-9.]+\s*gb\s*\]/i.test(eLabel)) continue;
             if (/search-recover\.php/i.test(eHref)) continue;
 
@@ -1113,7 +1112,7 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
             while ((m = aRegex.exec(tvSlice)) !== null) {
                 var rawH = m[1];
                 var rawL = m[2].replace(/<[^>]+>/g, ' ').trim();
-                if (/how-to-download|tutorial|telegram|join|\bsample\b|watch\s*onl[i1]ne|trailer|teaser/i.test(rawL)) continue;
+                if (/how-to-download|tutorial|telegram|join|\bsample\b|watch\s*onl[i1]ne|^watch$|trailer|teaser/i.test(rawL)) continue;
                 if (/\b(?:pack|zip|batch)\b|\[\s*[0-9.]+\s*gb\s*\]/i.test(rawL)) continue;
                 if (/search-recover\.php/i.test(rawH)) continue;
                 if (rawH.indexOf('hubdrive.') >= 0 || rawH.indexOf('hubcloud.') >= 0 ||

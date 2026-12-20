@@ -191,8 +191,8 @@ function parseAudiosFromText(text) {
     }
 
     if (isMultiCue || distinct.length > 1) {
-        var langJoin = distinct.length > 0 ? distinct.join(' · ') : 'MULTI';
-        return { isMulti: true, primary: 'Multi', tag: 'MULTI', badge: '[MULTI] [' + langJoin + ']' };
+        var badge = distinct.length > 0 ? ('[MULTI] [' + distinct.join(' · ') + ']') : '[MULTI]';
+        return { isMulti: true, primary: 'Multi', tag: 'MULTI', badge: badge };
     }
     if (distinct.length === 1) {
         var tag = distinct[0];
@@ -851,16 +851,78 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
     var streamTasks = [];
     var seenStreamKeys = {};
 
+    var qRank = { '4K 2160p': 4, '1080p': 3, '720p': 2, '480p': 1 };
+    var allLinks = [];
+    var seenLinks = {};
     var aRegex = /<a[^>]+href="([^"]*(?:nexdrive|v-?cloud|fast-dl|hubcloud|vgmlinks)[^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
     var m;
-    var linkCount = 0;
-    while ((m = aRegex.exec(postHtml)) !== null && linkCount < 4) {
+    while ((m = aRegex.exec(postHtml)) !== null) {
         var href = m[1].replace(/&amp;/g, '&');
-        var label = m[2].replace(/<[^>]+>/g, '').trim();
-        var linkQuality = extractQualityFromContext(postHtml, m.index, label);
-        linkCount++;
+        var label = m[2].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+        if (seenLinks[href]) continue;
+        if (/fast-dl\.[a-z0-9]+\/bb\//i.test(href)) continue;
+        if (/how-to-download|\bsample\b|trailer|teaser/i.test(label)) continue;
+        seenLinks[href] = true;
 
-        if (href.indexOf('nexdrive') >= 0) {
+        var hostRank = 9;
+        if (href.indexOf('nexdrive') >= 0) hostRank = 1;
+        else if (href.indexOf('hubcloud') >= 0 || href.indexOf('vcloud') >= 0 || href.indexOf('v-cloud') >= 0) hostRank = 2;
+        else if (href.indexOf('fast-dl.') >= 0) hostRank = 3;
+        else if (href.indexOf('vgmlinks') >= 0) hostRank = 9;
+
+        var linkQuality = extractQualityFromContext(postHtml, m.index, label);
+        var sizeMb = 0;
+        var szM = label.match(/(\d+(?:\.\d+)?)\s*(gb|mb)/i);
+        if (szM) {
+            sizeMb = parseFloat(szM[1]) * (szM[2].toLowerCase() === 'gb' ? 1024 : 1);
+        }
+        allLinks.push({ href: href, quality: linkQuality, hostRank: hostRank, sizeMb: sizeMb });
+    }
+
+    var directLinks = allLinks.filter(function(item) { return item.hostRank < 9; });
+    var vgmLinks = allLinks.filter(function(item) { return item.hostRank === 9; });
+    var pool = directLinks.length > 0 ? directLinks : vgmLinks;
+
+    pool.sort(function(a, b) {
+        var qDiff = (qRank[b.quality] || 0) - (qRank[a.quality] || 0);
+        if (qDiff !== 0) return qDiff;
+        if (a.hostRank !== b.hostRank) return a.hostRank - b.hostRank;
+        return (b.sizeMb || 0) - (a.sizeMb || 0);
+    });
+
+    var qOrder = ['4K 2160p', '1080p', '720p', '480p'];
+    var qBuckets = { '4K 2160p': [], '1080p': [], '720p': [], '480p': [], '_other': [] };
+    for (var pi = 0; pi < pool.length; pi++) {
+        var pItem = pool[pi];
+        if (qBuckets[pItem.quality]) qBuckets[pItem.quality].push(pItem);
+        else qBuckets._other.push(pItem);
+    }
+    var orderedBuckets = [];
+    for (var qi = 0; qi < qOrder.length; qi++) {
+        if (qBuckets[qOrder[qi]].length > 0) orderedBuckets.push(qBuckets[qOrder[qi]]);
+    }
+    if (qBuckets._other.length > 0) orderedBuckets.push(qBuckets._other);
+
+    var selectedLinks = [];
+    var pass = 0;
+    while (selectedLinks.length < 5) {
+        var addedInPass = false;
+        for (var bi = 0; bi < orderedBuckets.length && selectedLinks.length < 5; bi++) {
+            if (pass < orderedBuckets[bi].length) {
+                selectedLinks.push(orderedBuckets[bi][pass]);
+                addedInPass = true;
+            }
+        }
+        if (!addedInPass) break;
+        pass++;
+    }
+
+    for (var li = 0; li < selectedLinks.length; li++) {
+        var sel = selectedLinks[li];
+        var sHref = sel.href;
+        var sQuality = sel.quality;
+
+        if (sHref.indexOf('nexdrive') >= 0) {
             (function(nexUrl, quality) {
                 streamTasks.push(function() {
                     return resolveNexdrive(nexUrl, isMovie, sNum, eNum).then(async function(result) {
@@ -870,16 +932,16 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
                         });
                     });
                 });
-            })(href, linkQuality);
-        } else if (href.indexOf('vgmlinks') >= 0) {
+            })(sHref, sQuality);
+        } else if (sHref.indexOf('vgmlinks') >= 0) {
             (function(vgmUrl, quality) {
                 streamTasks.push(function() {
                     return resolveVgmlinks(vgmUrl, isMovie, sNum, eNum).then(function(servers) {
                         return servers.map(function(s) { return Object.assign({}, s, { quality: s.quality || quality || '1080p' }); });
                     });
                 });
-            })(href, linkQuality);
-        } else if (href.indexOf('fast-dl.') >= 0) {
+            })(sHref, sQuality);
+        } else if (sHref.indexOf('fast-dl.') >= 0) {
             (function(fdlUrl, quality) {
                 streamTasks.push(function() {
                     return resolveFastDlOne(fdlUrl).then(function(directCdn) {
@@ -887,15 +949,15 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
                         return [{ serverName: 'Fast-DL', displayName: '10Gbps Google CDN', url: directCdn, quality: quality || '1080p', priority: 1, headers: { 'User-Agent': USER_AGENT } }];
                     });
                 });
-            })(href, linkQuality);
-        } else if (href.indexOf('vcloud') >= 0 || href.indexOf('v-cloud') >= 0 || href.indexOf('hubcloud') >= 0) {
+            })(sHref, sQuality);
+        } else if (sHref.indexOf('vcloud') >= 0 || sHref.indexOf('v-cloud') >= 0 || sHref.indexOf('hubcloud') >= 0) {
             (function(hubUrl, quality) {
                 streamTasks.push(function() {
                     return resolveHubCloud(hubUrl).then(function(servers) {
                         return servers.map(function(s) { return Object.assign({}, s, { quality: s.quality || quality || '1080p' }); });
                     });
                 });
-            })(href, linkQuality);
+            })(sHref, sQuality);
         }
     }
 

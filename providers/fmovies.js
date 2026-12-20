@@ -736,11 +736,9 @@ async function filterPlayableStreams(candidates) {
                 } else {
                     try { if (res.body && typeof res.body.cancel === 'function') res.body.cancel(); } catch (_) {}
                 }
-            } else if (ct.indexOf('text/html') >= 0) {
-                var peek = await res.text();
-                if (peek.trim().indexOf('#EXTM3U') !== 0) return null;
-            } else if (st.format === 'hls') {
+            } else if (st.format === 'hls' || ct.indexOf('mpegurl') >= 0) {
                 var m3u = await res.text();
+                if (m3u.indexOf('#EXTM3U') === -1) return null;
                 if (m3u.indexOf('#EXTM3U') >= 0) {
                     var prevQ = st.quality;
                     var variants = m3u.match(/#EXT-X-STREAM-INF/g);
@@ -780,7 +778,7 @@ async function filterPlayableStreams(candidates) {
                         return null;
                     }
                     var segCt = (segRes.headers.get('content-type') || '').toLowerCase();
-                    if (segCt.indexOf('image/png') >= 0 || segCt.indexOf('text/html') >= 0) {
+                    if (segCt.indexOf('image/png') >= 0 || segCt.indexOf('text/html') >= 0 || segCt.indexOf('application/json') >= 0) {
                         try { if (segRes.body && typeof segRes.body.cancel === 'function') segRes.body.cancel(); } catch (_) {}
                         return null;
                     }
@@ -795,6 +793,9 @@ async function filterPlayableStreams(candidates) {
                         try { if (segRes.body && typeof segRes.body.cancel === 'function') segRes.body.cancel(); } catch (_) {}
                     }
                 }
+            } else if (ct.indexOf('text/html') >= 0) {
+                var peek = await res.text();
+                if (peek.trim().indexOf('#EXTM3U') !== 0) return null;
             }
             return st;
         } catch (err) {

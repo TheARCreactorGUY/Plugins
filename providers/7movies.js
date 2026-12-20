@@ -169,6 +169,17 @@ function resolveRowLanguage(languages, fileText, fallbackLang) {
 function normalizeQualityLabel(raw) {
     var q = String(raw || '').trim();
     if (!q) return 'Auto';
+    var dimMatch = q.match(/(\d{3,4})\s*[xX×]\s*(\d{3,4})/);
+    if (dimMatch) {
+        var w = parseInt(dimMatch[1], 10) || 0;
+        var h = parseInt(dimMatch[2], 10) || 0;
+        if (w >= 3200 || h >= 2000) return '4K 2160p';
+        if (w >= 2400 || h >= 1300) return '1440p';
+        if (w >= 1700 || h >= 900) return '1080p';
+        if (w >= 1100 || h >= 600) return '720p';
+        if (h >= 400) return '480p';
+        return '360p';
+    }
     if (/2160|4k|uhd/i.test(q)) return '4K 2160p';
     if (/1440|2k/i.test(q)) return '1440p';
     if (/1080/i.test(q)) return '1080p';
@@ -318,6 +329,34 @@ async function analyzeCloudStreamHealth(streamUrl) {
     }
 }
 
+function firstHlsEntry(m3u) {
+    var lines = String(m3u || '').split(/\r?\n/);
+    for (var i = 0; i < lines.length; i++) {
+        var line = lines[i].trim();
+        if (line && line.charAt(0) !== '#') return line;
+    }
+    return null;
+}
+
+function resolveHlsUri(entry, baseUrl) {
+    var e = String(entry || '').trim();
+    if (!e) return '';
+    if (/^https?:\/\//i.test(e)) return e;
+    var b = String(baseUrl || '').trim();
+    var m = b.match(/^(https?:\/\/[^\/?#]+)(\/[^?#]*)?/i);
+    if (!m) return e;
+    var origin = m[1];
+    if (e.indexOf('//') === 0) {
+        var proto = origin.indexOf('https:') === 0 ? 'https:' : 'http:';
+        return proto + e;
+    }
+    if (e.charAt(0) === '/') return origin + e;
+    var path = m[2] || '/';
+    var lastSlash = path.lastIndexOf('/');
+    var dir = lastSlash >= 0 ? path.slice(0, lastSlash + 1) : '/';
+    return origin + dir + e;
+}
+
 async function isPunkflixStreamPlayable(st) {
     try {
         var hdrs = Object.assign({ 'User-Agent': USER_AGENT }, st.headers || {});
@@ -325,7 +364,25 @@ async function isPunkflixStreamPlayable(st) {
             var r = await fetchWithTimeout(st.url, { headers: hdrs }, 2800);
             if (!r || r.status < 200 || r.status >= 400) return false;
             var txt = await r.text();
-            return txt.indexOf('#EXTM3U') >= 0;
+            if (txt.indexOf('#EXTM3U') === -1) return false;
+            var nextEntry = firstHlsEntry(txt);
+            if (!nextEntry) return false;
+            var nextUrl = resolveHlsUri(nextEntry, r.url || st.url);
+            if (txt.indexOf('#EXT-X-STREAM-INF') >= 0) {
+                var vr = await fetchWithTimeout(nextUrl, { headers: hdrs }, 2800);
+                if (!vr || vr.status < 200 || vr.status >= 400) return false;
+                var vTxt = await vr.text();
+                if (vTxt.indexOf('#EXTM3U') === -1) return false;
+                var segEntry = firstHlsEntry(vTxt);
+                if (!segEntry) return false;
+                nextUrl = resolveHlsUri(segEntry, vr.url || nextUrl);
+            }
+            var segHdrs = Object.assign({}, hdrs, { 'Range': 'bytes=0-127' });
+            var sr = await fetchWithTimeout(nextUrl, { headers: segHdrs }, 2800);
+            try { if (sr && sr.body && typeof sr.body.cancel === 'function') sr.body.cancel(); } catch (_) {}
+            if (!sr || sr.status < 200 || sr.status >= 400) return false;
+            var sct = (sr.headers.get('content-type') || '').toLowerCase();
+            return sct.indexOf('text/html') === -1 && sct.indexOf('application/json') === -1;
         }
         hdrs['Range'] = 'bytes=0-127';
         var dr = await fetchWithTimeout(st.url, { headers: hdrs }, 2800);
