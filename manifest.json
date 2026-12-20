@@ -1,6 +1,6 @@
 {
   "name": "Community-Providers",
-  "version": "3.8.1",
+  "version": "3.10.0",
   "scrapers": [
     {
       "id": "movy",
@@ -390,6 +390,64 @@
         "es",
         "ta",
         "te",
+        "multi"
+      ]
+    },
+    {
+      "id": "1tamilmv",
+      "name": "1TamilMV",
+      "description": "Regional and multi-audio movie & TV provider powered by www.1tamilmv.de (Tamil, Telugu, Hindi, Malayalam, Kannada, English) resolving official Cyberloom -> MessyCloud DIRECT MKV/MP4 CDN streams with HTTP 206 health checks, exact size/codec/HDR/Atmos/ESub tags, and WebVTT subtitles",
+      "version": "1.0.0",
+      "author": "Euthopiar Core Team",
+      "supportedTypes": [
+        "movie",
+        "tv"
+      ],
+      "filename": "providers/1tamilmv.js",
+      "enabled": true,
+      "hasSettings": false,
+      "formats": [
+        "mkv",
+        "mp4",
+        "m3u8"
+      ],
+      "logo": "https://www.1tamilmv.de/uploads/monthly_2020_09/58db8495c66f9_TMVICO.ico.6cbc0c2d9c2e07ae4018a3bb4975bb3e.ico.a8dc71fe3bd3607555703e6f02d85c99.ico",
+      "contentLanguage": [
+        "ta",
+        "te",
+        "hi",
+        "ml",
+        "kn",
+        "en",
+        "multi"
+      ]
+    },
+    {
+      "id": "movies4u",
+      "name": "Movies4u",
+      "description": "Bollywood, Hollywood, South dubbed, and multi-season Web Series provider powered by movies4u.fast with WP-JSON search & mirror failover, mdrive.sbs -> vcloud.my double-Base64 gateway resolution to health-checked Pixeldrain and Cloudflare Workers direct MKV/MP4 streams, HDR/codec/Atmos/ESub tags, and WebVTT subtitles",
+      "version": "1.0.0",
+      "author": "Euthopiar Core Team",
+      "supportedTypes": [
+        "movie",
+        "tv"
+      ],
+      "filename": "providers/movies4u.js",
+      "enabled": true,
+      "hasSettings": false,
+      "formats": [
+        "mkv",
+        "mp4",
+        "m3u8"
+      ],
+      "logo": "https://movies4u.fast/wp-content/uploads/2025/09/cropped-faviconV2-150x150.png",
+      "contentLanguage": [
+        "hi",
+        "en",
+        "ta",
+        "te",
+        "ml",
+        "kn",
         "multi"
       ]
     }
