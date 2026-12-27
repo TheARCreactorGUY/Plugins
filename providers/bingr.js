@@ -19,6 +19,7 @@ var CINEZO_REFERER = 'https://player.cinezo.live/';
 var SUB_VDRK_URL = 'https://sub.vdrk.site/v2';
 var TMDB_PROXY_URL = 'https://db.wecollege.net/3';
 var CLEAN_CDN_RE = /r2\.cloudflarestorage\.com|\.r2\.dev|googleusercontent\.com|googleapis\.com|s3\.amazonaws\.com/i;
+var CYBERLOCKER_RE = /(?:fuckingfast\.net|rapidgator\.net|1fichier\.com|katfile\.com)/i;
 /* ========================================================================= */
 
 var DEFAULT_HEADERS = {
@@ -125,15 +126,34 @@ function getLanguageInfo(code) {
 
 function normalizeQualityLabel(raw) {
     var q = String(raw || '').trim();
-    if (!q) return 'Auto';
-    if (/2160|4k|uhd/i.test(q)) return '4K 2160p';
-    if (/1440|2k/i.test(q)) return '1440p';
-    if (/1080/i.test(q)) return '1080p';
-    if (/720/i.test(q)) return '720p';
-    if (/480|576/i.test(q)) return '480p';
-    if (/360/i.test(q)) return '360p';
+    if (!q || /^auto/i.test(q)) return 'Auto';
+    var dimMatch = q.match(/(\d{3,4})x(\d{3,4})/i);
+    if (dimMatch) {
+        var w = parseInt(dimMatch[1], 10) || 0;
+        var h = parseInt(dimMatch[2], 10) || 0;
+        if (w >= 3800 || h >= 2000) return '4K 2160p';
+        if (w >= 2500 || h >= 1400) return '1440p';
+        if (w >= 1900 || h >= 1000) return '1080p';
+        if (w >= 1200 || h >= 700) return '720p';
+        if (h >= 450) return '480p';
+        if (h > 0) return '360p';
+    }
+    // Strict DS4K-safe hierarchy: explicit resolution tokens before standalone 4K/UHD
+    if (/\b2160p?\b/i.test(q)) return '4K 2160p';
+    if (/\b1440p?\b/i.test(q)) return '1440p';
+    if (/\b1080[pi]?\b|\bfhd\b/i.test(q)) return '1080p';
+    if (/\b720p?\b/i.test(q)) return '720p';
+    if (/\b(?:480|576)p?\b|\bsd\b/i.test(q)) return '480p';
+    if (/\b360p?\b/i.test(q)) return '360p';
+    var clean = q.replace(/\bds-?4k\b/gi, '')
+                 .replace(/\b4k[-_ ]?remaster(?:ed)?\b/gi, '')
+                 .replace(/\b4k[-_ ]?(?:sdr|hdr)\b/gi, '')
+                 .replace(/\b4k[-_ ]?hdhub[a-z0-9.]*\b/gi, '');
+    if (/\b(?:4k|uhd)\b/i.test(clean)) return '4K 2160p';
+    if (/\b2k\b/i.test(clean)) return '1440p';
+    if (/\bhd\b/i.test(clean)) return '720p';
     if (/^\d{3,4}$/.test(q)) return q + 'p';
-    return q;
+    return 'Auto';
 }
 
 function extractMediaTags(text) {
@@ -212,7 +232,10 @@ async function resolveMetadata(tmdbId, mediaType, extraArgs) {
             var tmdbType = mediaType === 'movie' ? 'movie' : 'tv';
             var metaRes = await fetchWithTimeout(TMDB_PROXY_URL + '/' + tmdbType + '/' + tmdbId, {
                 headers: DEFAULT_HEADERS
-            }, 2500);
+            }, 3000);
+            if (metaRes.status === 404 && !title) {
+                return null;
+            }
             if (metaRes.ok) {
                 var meta = await metaRes.json();
                 title = title || meta.title || meta.name || '';
@@ -225,7 +248,7 @@ async function resolveMetadata(tmdbId, mediaType, extraArgs) {
 
     return {
         title: title || ('Media ' + tmdbId),
-        year: year ? String(year) : '2020',
+        year: year ? String(year) : '',
         originalLanguage: origLang || (mediaType === 'anime' ? 'ja' : 'en')
     };
 }
@@ -345,6 +368,14 @@ async function queryVidbolt(tmdbId, mediaType, season, episode, meta, timeoutMs)
     });
 
     await Promise.allSettled(serverPromises);
+    if (streams.length > 0) {
+        var vbChecks = await Promise.allSettled(streams.map(isBingrStreamPlayable));
+        var vbOk = [];
+        for (var vi = 0; vi < streams.length; vi++) {
+            if (vbChecks[vi].status === 'fulfilled' && vbChecks[vi].value) vbOk.push(streams[vi]);
+        }
+        streams = vbOk;
+    }
     return { streams: streams, subtitles: subtitles };
 }
 
@@ -671,6 +702,7 @@ function parseBingrAudioMeta(src, meta) {
 }
 
 async function isBingrStreamPlayable(st) {
+    if (!st || !st.url || CYBERLOCKER_RE.test(st.url)) return false;
     var uaOnly = { 'User-Agent': DEFAULT_HEADERS['User-Agent'] };
     var hdrs = Object.assign({}, st.headers || uaOnly);
     try {
@@ -686,8 +718,9 @@ async function isBingrStreamPlayable(st) {
             }
             try { if (mp4Res && mp4Res.body && typeof mp4Res.body.cancel === 'function') mp4Res.body.cancel(); } catch (_) {}
             if (!mp4Res || mp4Res.status < 200 || mp4Res.status >= 400) return false;
+            if (mp4Res.headers.get('cf-mitigated')) return false;
             var ct = (mp4Res.headers.get('content-type') || '').toLowerCase();
-            return ct.indexOf('text/html') === -1 && ct.indexOf('application/json') === -1;
+            return ct.indexOf('text/html') === -1 && ct.indexOf('application/xhtml') === -1 && ct.indexOf('application/json') === -1;
         }
 
         var plRes = await fetchWithTimeout(st.url, { headers: hdrs }, 2800).catch(function() { return null; });
@@ -699,6 +732,7 @@ async function isBingrStreamPlayable(st) {
             }
         }
         if (!plRes || plRes.status < 200 || plRes.status >= 400) return false;
+        if (plRes.headers.get('cf-mitigated')) return false;
         var plText = await plRes.text();
         if (plText.indexOf('#EXTM3U') === -1) return false;
 
@@ -728,20 +762,33 @@ async function isBingrStreamPlayable(st) {
                 }
             }
             if (maxH > 0 && st.quality === 'Auto') {
-                var detQ = maxH >= 2000 ? '4K 2160p' : (maxH >= 1000 ? '1080p' : (maxH >= 700 ? '720p' : '480p'));
+                var detQ = maxH >= 2000 ? '4K 2160p' : (maxH >= 1400 ? '1440p' : (maxH >= 1000 ? '1080p' : (maxH >= 700 ? '720p' : (maxH >= 450 ? '480p' : '360p'))));
                 st.quality = detQ;
                 st.name = st.name.replace('(Auto)', '(' + detQ + ')');
                 st.title = st.title.replace('[Auto]', '[' + detQ + ']');
+                if (st.rawTitle) st.rawTitle = st.rawTitle.replace(/\bAuto\b/, detQ);
+                if (st.description) st.description = st.description.replace(/\bAuto\b/, detQ);
             }
             if (audioTags.length > 1 && !st.audio.isMulti) {
+                var oldBadge = st.audio.badge || '';
+                var oldPrimary = st.audio.primary || '';
                 var newBadge = '[MULTI] [' + audioTags.join(' · ') + ']';
                 st.language = 'multi';
                 st.audio = { isMulti: true, primary: 'Multi', tag: 'MULTI', badge: newBadge };
+                if (oldBadge) {
+                    st.name = st.name.replace('• ' + oldPrimary + ' ' + oldBadge, '• Multi ' + newBadge).replace(oldBadge, newBadge);
+                    st.title = st.title.replace(oldBadge, newBadge);
+                    if (st.rawTitle) st.rawTitle = st.rawTitle.replace(oldBadge, newBadge);
+                }
+                if (st.description && oldPrimary) {
+                    st.description = st.description.replace(oldPrimary, 'Multi');
+                }
             }
 
             var varUrl = resolveRelUrl(entries[0], baseUrl);
             var varRes = await fetchWithTimeout(varUrl, { headers: hdrs }, 2600).catch(function() { return null; });
             if (!varRes || varRes.status < 200 || varRes.status >= 400) return false;
+            if (varRes.headers.get('cf-mitigated')) return false;
             var varText = await varRes.text();
             if (varText.indexOf('#EXTM3U') === -1) return false;
             segEntries = extractPlaylistUrls(varText);
@@ -753,8 +800,9 @@ async function isBingrStreamPlayable(st) {
         var sr = await fetchWithTimeout(segUrl, { headers: Object.assign({}, hdrs, { 'Range': 'bytes=0-63' }) }, 2500).catch(function() { return null; });
         try { if (sr && sr.body && typeof sr.body.cancel === 'function') sr.body.cancel(); } catch (_) {}
         if (!sr || sr.status < 200 || sr.status >= 400) return false;
+        if (sr.headers.get('cf-mitigated')) return false;
         var sCt = (sr.headers.get('content-type') || '').toLowerCase();
-        return sCt.indexOf('text/html') === -1;
+        return sCt.indexOf('text/html') === -1 && sCt.indexOf('application/xhtml') === -1 && sCt.indexOf('application/json') === -1;
     } catch (_) {
         return false;
     }
@@ -1000,6 +1048,7 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
     try {
         var preSubsPromise = queryVdrkSubtitles(tmdbId, mediaType, season, episode);
         var meta = await resolveMetadata(tmdbId, mediaType, extraArgs);
+        if (!meta) return [];
 
         var queryResults = await Promise.allSettled([
             queryVidbolt(tmdbId, mediaType, season, episode, meta, 2000),

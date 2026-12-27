@@ -12,8 +12,8 @@
    ========================================================================= */
 var BASE_URL = 'https://netout.pages.dev';
 var WATCHOUT_RAW_BASE = 'https://raw.githubusercontent.com/Watchout2025/api/refs/heads/main';
-var DEFAULT_EV_DOMAIN = 'https://1hyahuwewhyvwmq.mortgagerefinance.cfd';
-var VIDYST_REFERER_URL = 'https://www.movy.sx';
+var DEFAULT_EV_DOMAIN = 'https://2zo6sb3myz7fapc.streamnexrano.biz';
+var VIDYST_REFERER_URL = 'https://www.movy.sc';
 var STREAM_API_URL = 'https://api.wecollege.net';
 var SUB_VDRK_URL = 'https://sub.vdrk.site/v2';
 var TMDB_PROXY_URL = 'https://db.wecollege.net/3';
@@ -35,6 +35,9 @@ var VIDYST_HEADERS = {
     'User-Agent': UA,
     'Accept': 'application/json, text/plain, */*',
     'Accept-Language': 'en-US,en;q=0.9',
+    'Sec-Fetch-Site': 'cross-site',
+    'Sec-Fetch-Mode': 'cors',
+    'Sec-Fetch-Dest': 'empty',
     'Referer': VIDYST_REFERER_URL + '/',
     'Origin': VIDYST_REFERER_URL
 };
@@ -230,13 +233,20 @@ function getLanguageInfo(code) {
 function normalizeQualityLabel(rawQuality) {
     var q = String(rawQuality || '').trim();
     if (!q || /^auto/i.test(q)) return 'Auto';
-    if (/2160|4k|uhd/i.test(q)) return '4K 2160p';
-    if (/1440|2k/i.test(q)) return '1440p';
-    if (/1080/i.test(q)) return '1080p';
-    if (/720/i.test(q)) return '720p';
-    if (/480|576/i.test(q)) return '480p';
-    if (/360/i.test(q)) return '360p';
+    if (/2160p?\b/i.test(q)) return '4K 2160p';
+    if (/1440p?\b/i.test(q)) return '1440p';
+    if (/1080[pi]?\b|\bfhd\b/i.test(q)) return '1080p';
+    if (/720p?\b/i.test(q)) return '720p';
+    if (/(?:480|576)p?\b|\bsd\b/i.test(q)) return '480p';
+    if (/360p?\b/i.test(q)) return '360p';
     if (/^\d{3,4}$/.test(q)) return q + 'p';
+    var cleaned = q
+        .replace(/\bds-?4k\b/gi, '')
+        .replace(/4k[- ]?remaster(?:ed)?/gi, '')
+        .replace(/4k[- ]?(?:sdr|hdr)/gi, '');
+    if (/\b(?:4k|uhd)\b/i.test(cleaned)) return '4K 2160p';
+    if (/\b2k\b/i.test(cleaned)) return '1440p';
+    if (/\bhd\b/i.test(cleaned)) return '720p';
     return 'Auto';
 }
 
@@ -294,18 +304,18 @@ function buildTitlePrefix(meta, mediaType, season, episode) {
 
 async function resolveMetadata(tmdbId, mediaType, extraArgs) {
     extraArgs = extraArgs || {};
-    var title = extraArgs.title || extraArgs.name || '';
-    var year = extraArgs.year || (extraArgs.releaseDate ? String(extraArgs.releaseDate).substring(0, 4) : '');
-    var imdbId = extraArgs.imdbId || '';
-    var totalSeasons = extraArgs.totalSeasons || '';
-    var origLang = extraArgs.originalLanguage || extraArgs.original_language || '';
+        var title = extraArgs.title || extraArgs.name || '';
+        var year = extraArgs.year || (extraArgs.releaseDate ? String(extraArgs.releaseDate).substring(0, 4) : '');
+        var imdbId = extraArgs.imdbId || '';
+        var totalSeasons = extraArgs.totalSeasons || '';
+        var origLang = extraArgs.originalLanguage || extraArgs.original_language || '';
 
     if (!title || !year || !imdbId || !origLang) {
         try {
             var tmdbType = mediaType === 'movie' ? 'movie' : 'tv';
             var res = await fetchWithTimeout(TMDB_PROXY_URL + '/' + tmdbType + '/' + tmdbId, {
                 headers: BASE_UA_HEADERS
-            }, 2200);
+            }, 3500);
             if (res && res.ok) {
                 var meta = await res.json();
                 title = title || meta.title || meta.name || '';
@@ -320,7 +330,7 @@ async function resolveMetadata(tmdbId, mediaType, extraArgs) {
 
     return {
         title: title || ('Title ' + tmdbId),
-        year: year ? String(year) : '2020',
+        year: year ? String(year) : '',
         imdbId: imdbId || '',
         totalSeasons: totalSeasons ? String(totalSeasons) : '1',
         originalLanguage: origLang || (mediaType === 'anime' ? 'ja' : 'en')
@@ -378,7 +388,7 @@ function isUsableWatchoutUrl(raw) {
     if (!/^https?:\/\//i.test(u)) return false;
     // Skip iframe hashes and offline maintenance embed hosts
     if (/\/#[a-z0-9]+$/i.test(u)) return false;
-    if (/rpmhub\.site|rpmvid\.com|vidrift\.net/i.test(u)) return false;
+    if (/rpmhub\.site|rpmvid\.com|vidrift\.net|fuckingfast\.net|rapidgator|1fichier|katfile/i.test(u)) return false;
     return true;
 }
 
@@ -412,11 +422,42 @@ function buildWatchoutHeaders(url, serverKey) {
 }
 
 function resolveRelativeUrl(uri, baseUrl) {
-    try {
-        return new URL(uri, baseUrl).href;
-    } catch (_) {
-        return uri;
+    uri = String(uri || '').trim();
+    if (!uri) return '';
+    if (/^https?:\/\//i.test(uri)) return uri;
+    var m = String(baseUrl || '').match(/^(https?):\/\/([^\/?#]+)([^?#]*)/i);
+    if (!m) return uri;
+    var scheme = m[1].toLowerCase();
+    var authority = m[2];
+    var basePath = m[3] || '/';
+    if (uri.indexOf('//') === 0) return scheme + ':' + uri;
+    var combined;
+    if (uri.charAt(0) === '/') {
+        combined = uri;
+    } else if (uri.charAt(0) === '?') {
+        combined = basePath + uri;
+    } else {
+        combined = basePath.replace(/\/[^\/]*$/, '/') + uri;
     }
+    var qIdx = combined.indexOf('?');
+    var hIdx = combined.indexOf('#');
+    var splitIdx = combined.length;
+    if (qIdx >= 0 && qIdx < splitIdx) splitIdx = qIdx;
+    if (hIdx >= 0 && hIdx < splitIdx) splitIdx = hIdx;
+    var rawPath = combined.slice(0, splitIdx);
+    var suffix = combined.slice(splitIdx);
+    var parts = rawPath.split('/');
+    var out = [];
+    for (var i = 0; i < parts.length; i++) {
+        var seg = parts[i];
+        if (!seg || seg === '.') continue;
+        if (seg === '..') {
+            if (out.length > 0) out.pop();
+        } else {
+            out.push(seg);
+        }
+    }
+    return scheme + '://' + authority + '/' + out.join('/') + suffix;
 }
 
 function parseHlsMasterDetails(plText, baseUrl, headers) {
@@ -556,8 +597,9 @@ async function inspectWatchoutCandidate(serverKey, serverLabel, rawUrl, evPromis
                     }, 2600);
                     try { if (r && r.body && typeof r.body.cancel === 'function') r.body.cancel(); } catch (_) {}
                     if (r && r.status >= 200 && r.status < 400) {
+                        var cfD = (r.headers.get('cf-mitigated') || '').toLowerCase();
                         var ct = (r.headers.get('content-type') || '').toLowerCase();
-                        if (ct.indexOf('text/html') === -1) {
+                        if (cfD.indexOf('challenge') === -1 && ct.indexOf('text/html') === -1 && ct.indexOf('application/json') === -1) {
                             var origInfo = getLanguageInfo(meta.originalLanguage);
                             var titlePrefix = buildTitlePrefix(meta, mediaType, season, episode);
                             var badge = '[' + origInfo.tag + ']';
@@ -679,8 +721,10 @@ async function inspectWatchoutCandidate(serverKey, serverLabel, rawUrl, evPromis
                 .then(function(sr) {
                     try { if (sr && sr.body && typeof sr.body.cancel === 'function') sr.body.cancel(); } catch (_) {}
                     if (!sr || sr.status < 200 || sr.status >= 400) return false;
+                    var sCf = (sr.headers.get('cf-mitigated') || '').toLowerCase();
+                    if (sCf.indexOf('challenge') >= 0) return false;
                     var ct = (sr.headers.get('content-type') || '').toLowerCase();
-                    return ct.indexOf('text/html') === -1 && ct.indexOf('application/json') === -1;
+                    return ct.indexOf('text/html') === -1 && ct.indexOf('image/png') === -1;
                 })
                 .catch(function() { return false; });
         }));
@@ -751,7 +795,7 @@ async function queryWatchoutCatalog(tmdbId, mediaType, season, episode, evPromis
     var rawFetches = WATCHOUT_SERVERS.map(function(srv) {
         if (srv.directManifest) {
             var cdnPath = WATCHOUT_RAW_BASE + '/' + srv.key + '/' + (isMovie ? ('movie/' + encodeURIComponent(tmdbId)) : ('tv/' + encodeURIComponent(tmdbId) + '/S' + encodeURIComponent(sNum))) + '/master.m3u8';
-            return fetchWithTimeout(cdnPath, { headers: BASE_UA_HEADERS }, 1600)
+            return fetchWithTimeout(cdnPath, { headers: BASE_UA_HEADERS }, 2500)
                 .then(function(res) { return (res && res.ok) ? readTextWithTimeout(res, 1500) : null; })
                 .then(function(txt) {
                     if (!txt || txt.indexOf('#EXTM3U') === -1) return null;
@@ -763,7 +807,7 @@ async function queryWatchoutCatalog(tmdbId, mediaType, season, episode, evPromis
             ? (WATCHOUT_RAW_BASE + '/' + srv.key + '/movie/' + encodeURIComponent(tmdbId))
             : (WATCHOUT_RAW_BASE + '/' + srv.key + '/tv/' + encodeURIComponent(tmdbId) + '/S' + encodeURIComponent(sNum) + '.json');
 
-        return fetchWithTimeout(path, { headers: BASE_UA_HEADERS }, 1600)
+        return fetchWithTimeout(path, { headers: BASE_UA_HEADERS }, 2500)
             .then(function(res) {
                 if (!res || !res.ok) return null;
                 return readTextWithTimeout(res, 1500);
@@ -899,7 +943,7 @@ async function queryVdrkSubtitles(tmdbId, mediaType, season, episode) {
         var subUrl = mediaType === 'movie'
             ? (SUB_VDRK_URL + '/movie/' + encodeURIComponent(tmdbId))
             : (SUB_VDRK_URL + '/tv/' + encodeURIComponent(tmdbId) + '/' + (season || 1) + '/' + (episode || 1));
-        var res = await fetchWithTimeout(subUrl, { headers: BASE_UA_HEADERS }, 2200);
+        var res = await fetchWithTimeout(subUrl, { headers: BASE_UA_HEADERS }, 4500);
         if (!res || !res.ok) return [];
         var list = await res.json();
         if (!Array.isArray(list)) return [];
@@ -1029,7 +1073,7 @@ async function fetchVidySeed(tmdbId, forceRefresh) {
         try {
             var res = await fetchWithTimeout(STREAM_API_URL + '/seed?mediaId=' + encodeURIComponent(tmdbId), {
                 headers: Object.assign({}, VIDYST_HEADERS)
-            }, 3500);
+            }, 9000);
             if (!res || !res.ok) return null;
             var data = await res.json();
             if (!data || !data.seed) return null;
@@ -1168,7 +1212,7 @@ async function queryVidyServer(server, params, tmdbId, seed, timeoutMs) {
             var lowerSrcUrl = srcUrl.toLowerCase();
             var rawFmt = String(src.format || parsed.format || src.type || '').toLowerCase();
             var isDash = rawFmt === 'dash' || rawFmt === 'mpd' || lowerSrcUrl.indexOf('.mpd') >= 0;
-            var isHls = !isDash && (rawFmt === 'hls' || rawFmt === 'm3u8' || lowerSrcUrl.indexOf('.m3u8') >= 0 || lowerSrcUrl.indexOf('hls') >= 0);
+            var isHls = !isDash && (rawFmt === 'hls' || rawFmt === 'm3u8' || /(?:\/hls(?:\/|\d)|\.m3u8|master\.txt)/i.test(lowerSrcUrl));
             var isAdaptive = (isHls || isDash) && (qualityLabel === 'Auto' || lowerSrcUrl.indexOf('master') >= 0 || isDash || rawSources.length === 1);
             var streamTypeLabel = isDash ? 'DASH' : (isAdaptive ? 'Adaptive HLS' : (isHls ? 'HLS' : 'Direct MP4'));
             var streamTypeCode = isDash ? 'mpd' : (isHls ? 'm3u8' : 'mp4');
@@ -1222,8 +1266,10 @@ async function isVidyStreamPlayable(st) {
         var isHls = !isDash && (st.type === 'm3u8' || st.format === 'hls' || lowerUrl.indexOf('.m3u8') >= 0);
 
         if (isDash) {
-            var mpdRes = await fetchWithTimeout(st.url, { headers: hdrs }, 2200);
+            var mpdRes = await fetchWithTimeout(st.url, { headers: hdrs }, 2500);
             if (!mpdRes || mpdRes.status < 200 || mpdRes.status >= 400) return false;
+            var mpdCf = (mpdRes.headers.get('cf-mitigated') || '').toLowerCase();
+            if (mpdCf.indexOf('challenge') >= 0) return false;
             var mpdTxt = await readTextWithTimeout(mpdRes, 2000);
             return mpdTxt.indexOf('<MPD') >= 0;
         }
@@ -1231,8 +1277,10 @@ async function isVidyStreamPlayable(st) {
         if (!isHls) {
             var mp4Res = await fetchWithTimeout(st.url, { headers: Object.assign({}, hdrs, { 'Range': 'bytes=0-255' }) }, 2000);
             if (!mp4Res || mp4Res.status < 200 || mp4Res.status >= 400) return false;
+            var mp4Cf = (mp4Res.headers.get('cf-mitigated') || '').toLowerCase();
+            if (mp4Cf.indexOf('challenge') >= 0) return false;
             var mp4Ct = (mp4Res.headers.get('content-type') || '').toLowerCase();
-            if (mp4Ct.indexOf('text/html') >= 0) {
+            if (mp4Ct.indexOf('text/html') >= 0 || mp4Ct.indexOf('application/json') >= 0) {
                 try { if (mp4Res.body && typeof mp4Res.body.cancel === 'function') mp4Res.body.cancel(); } catch (_) {}
                 return false;
             }
@@ -1297,8 +1345,10 @@ async function isVidyStreamPlayable(st) {
                 .then(function(sr) {
                     try { if (sr && sr.body && typeof sr.body.cancel === 'function') sr.body.cancel(); } catch (_) {}
                     if (!sr || sr.status < 200 || sr.status >= 400) return false;
+                    var sCf = (sr.headers.get('cf-mitigated') || '').toLowerCase();
+                    if (sCf.indexOf('challenge') >= 0) return false;
                     var sCt = (sr.headers.get('content-type') || '').toLowerCase();
-                    return sCt.indexOf('text/html') === -1;
+                    return sCt.indexOf('text/html') === -1 && sCt.indexOf('image/png') === -1;
                 })
                 .catch(function() { return false; });
         }));
@@ -1434,12 +1484,12 @@ async function queryVidyStFailover(tmdbId, mediaType, season, episode, meta) {
    MAIN PLUGIN ENTRYPOINT
    ========================================================================= */
 async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
-    var callArgs = (typeof globalThis !== 'undefined' && globalThis.__CALL_ARGS__) || {};
-    extraArgs = Object.assign({}, callArgs, extraArgs || {});
-
-    if (!tmdbId) return [];
-
     try {
+        var callArgs = (typeof globalThis !== 'undefined' && globalThis.__CALL_ARGS__) || {};
+        extraArgs = Object.assign({}, callArgs, extraArgs || {});
+
+        if (!tmdbId) return [];
+
         var normType = (mediaType || 'movie').toLowerCase();
 
         // Fire subtitles + EVDomain + metadata concurrently so nothing blocks fast hits
@@ -1453,7 +1503,8 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
             .catch(function() { return []; });
         var evPromise = getEvDomain();
 
-        var meta = await resolveMetadata(tmdbId, normType, extraArgs);
+        var metaPromise = resolveMetadata(tmdbId, normType, extraArgs);
+        var meta = await metaPromise;
         var watchout = await queryWatchoutCatalog(tmdbId, normType, season, episode, evPromise, meta);
         var finalStreams = watchout.streams;
         var vidy = null;

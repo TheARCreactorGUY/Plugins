@@ -156,11 +156,39 @@ function resolveRowLanguage(languages, fileText, fallbackLang) {
         return { isMulti: info.code === 'multi', name: info.name, tag: info.tag, code: info.code, badge: '[' + info.tag + ']' };
     }
     var txt = String(fileText || '').toLowerCase();
-    if (/\bmulti\b|\bdual[- ]audio\b/i.test(txt)) {
-        return { isMulti: true, name: 'Multi Audio', tag: 'MULTI', code: 'multi', badge: '[MULTI]' };
+    var detected = [];
+    var checks = [
+        ['hindi', 'hi'], ['tamil', 'ta'], ['telugu', 'te'], ['malayalam', 'ml'],
+        ['kannada', 'kn'], ['bengali', 'bn'], ['marathi', 'mr'], ['punjabi', 'pa'],
+        ['english', 'en'], ['japanese', 'ja'], ['korean', 'ko'], ['spanish', 'es'],
+        ['french', 'fr'], ['german', 'de'], ['italian', 'it'], ['russian', 'ru'],
+        ['portuguese', 'pt'], ['arabic', 'ar']
+    ];
+    for (var ci = 0; ci < checks.length; ci++) {
+        if (new RegExp('\\b' + checks[ci][0] + '\\b', 'i').test(txt)) {
+            detected.push(checks[ci][1]);
+        }
     }
-    if (/\bhindi\b/i.test(txt)) {
-        return { isMulti: false, name: 'Hindi', tag: 'HIN', code: 'hi', badge: '[HIN]' };
+    var isMultiCue = /\bmulti\b|\bdual[- ]audio\b/i.test(txt) || detected.length > 1;
+    if (isMultiCue) {
+        var dTags = [];
+        var dNames = [];
+        for (var di = 0; di < detected.length; di++) {
+            var dInfo = getLanguageInfo(detected[di]);
+            if (dTags.indexOf(dInfo.tag) === -1) dTags.push(dInfo.tag);
+            if (dNames.indexOf(dInfo.name) === -1) dNames.push(dInfo.name);
+        }
+        return {
+            isMulti: true,
+            name: dNames.length > 0 ? dNames.join(' + ') : 'Multi Audio',
+            tag: 'MULTI',
+            code: 'multi',
+            badge: dTags.length > 0 ? ('[MULTI] [' + dTags.join(' · ') + ']') : '[MULTI]'
+        };
+    }
+    if (detected.length === 1) {
+        var sInfo = getLanguageInfo(detected[0]);
+        return { isMulti: false, name: sInfo.name, tag: sInfo.tag, code: sInfo.code, badge: '[' + sInfo.tag + ']' };
     }
     var fb = getLanguageInfo(fallbackLang || 'en');
     return { isMulti: false, name: fb.name, tag: fb.tag, code: fb.code, badge: '[' + fb.tag + ']' };
@@ -180,12 +208,21 @@ function normalizeQualityLabel(raw) {
         if (h >= 400) return '480p';
         return '360p';
     }
-    if (/2160|4k|uhd/i.test(q)) return '4K 2160p';
-    if (/1440|2k/i.test(q)) return '1440p';
-    if (/1080/i.test(q)) return '1080p';
-    if (/720/i.test(q)) return '720p';
-    if (/480|576/i.test(q)) return '480p';
-    if (/360/i.test(q)) return '360p';
+    // Strict DS4K-safe hierarchy: explicit numeric resolutions before standalone 4K/UHD
+    if (/2160p?\b/i.test(q)) return '4K 2160p';
+    if (/1440p?\b/i.test(q)) return '1440p';
+    if (/1080[pi]?\b|\bfhd\b/i.test(q)) return '1080p';
+    if (/720p?\b/i.test(q)) return '720p';
+    if (/(?:480|576)p?\b|\bsd\b/i.test(q)) return '480p';
+    if (/360p?\b/i.test(q)) return '360p';
+    var clean = q.replace(/\bds-?4k\b/gi, '')
+                 .replace(/\b4k[-_ ]?hdhub[a-z0-9.]*\b/gi, '')
+                 .replace(/4k[- ]?remaster(?:ed)?/gi, '')
+                 .replace(/4k[- ]?sdr/gi, '')
+                 .replace(/4k[- ]?hdr/gi, '');
+    if (/\b(?:4k|uhd)\b/i.test(clean)) return '4K 2160p';
+    if (/\b2k\b/i.test(clean)) return '1440p';
+    if (/\bhd\b/i.test(clean)) return '720p';
     if (/^\d{3,4}$/.test(q)) return q + 'p';
     return q;
 }
@@ -276,7 +313,7 @@ async function resolveMetadata(tmdbId, mediaType, extraArgs) {
             var tmdbType = mediaType === 'movie' ? 'movie' : 'tv';
             var metaRes = await fetchWithTimeout(TMDB_PROXY_URL + '/' + tmdbType + '/' + tmdbId, {
                 headers: DEFAULT_HEADERS
-            }, 2000);
+            }, 6000);
             if (metaRes.ok) {
                 var meta = await metaRes.json();
                 title = title || meta.title || meta.name || '';
@@ -289,6 +326,7 @@ async function resolveMetadata(tmdbId, mediaType, extraArgs) {
 
     return {
         title: title || ('Media ' + tmdbId),
+        hasResolvedTitle: Boolean(title),
         year: year ? String(year) : '',
         originalLanguage: origLang || (mediaType === 'anime' ? 'ja' : 'en')
     };
@@ -411,9 +449,14 @@ async function query7MoviesDownloads(tmdbId, mediaType, season, episode, meta) {
                     headers: { 'User-Agent': USER_AGENT, 'Referer': candBase + '/', 'Origin': candBase }
                 }, 5500);
                 if (res && res.ok) {
-                    data = await res.json();
-                    activeBase = candBase;
-                    break;
+                    var resCt = (res.headers && res.headers.get && res.headers.get('content-type') || '').toLowerCase();
+                    if (resCt.indexOf('html') >= 0) continue;
+                    var parsedData = await res.json();
+                    if (parsedData) {
+                        data = parsedData;
+                        activeBase = candBase;
+                        break;
+                    }
                 }
             } catch (_) {}
         }
@@ -500,7 +543,7 @@ async function query7MoviesDownloads(tmdbId, mediaType, season, episode, meta) {
                     quality: item.qLabel,
                     isAdaptive: false,
                     streamType: streamTypeLabel,
-                    size: sizeStr || (mediaType === 'movie' ? '2.5 GB' : '850 MB'),
+                    size: sizeStr || '',
                     type: containerFmt,
                     format: containerFmt,
                     container: containerFmt,
@@ -613,7 +656,7 @@ async function queryVidbolt(tmdbId, mediaType, season, episode, meta) {
                     quality: qualityLabel,
                     isAdaptive: isAdaptive,
                     streamType: streamTypeLabel,
-                    size: mediaType === 'movie' ? '2.0 GB' : '750 MB',
+                    size: '',
                     type: isHls ? 'm3u8' : 'mp4',
                     format: isHls ? 'hls' : 'mp4',
                     container: isHls ? 'hls' : 'mp4',
@@ -695,10 +738,19 @@ async function queryPunkflix(tmdbId, mediaType, season, episode, meta) {
             tagString = '[' + langInfo.tag + ']';
         }
 
-        var titlePrefix = buildTitlePrefix(mediaType, meta, season, episode);
+        var effectiveMeta = meta;
+        if (!meta.hasResolvedTitle && data.title) {
+            effectiveMeta = {
+                title: String(data.title),
+                hasResolvedTitle: true,
+                year: meta.year || (data.year ? String(data.year) : ''),
+                originalLanguage: meta.originalLanguage
+            };
+        }
+        var titlePrefix = buildTitlePrefix(mediaType, effectiveMeta, season, episode);
         var rawQuality = (data.quality && data.quality.resolution) ? data.quality.resolution : '1080p';
         var qualityLabel = normalizeQualityLabel(rawQuality);
-        var techText = [data.filename, data.title, data.quality && data.quality.source, data.video && data.video.codec, data.video && data.video.hdr].filter(Boolean).join(' ');
+        var techText = [data.filename, data.title, data.quality && data.quality.source, data.quality && data.quality.video_codec, data.quality && data.quality.hdr, data.video && data.video.codec, data.video && data.video.hdr].filter(Boolean).join(' ');
         var tech = extractMediaTags(techText);
         var techSuffix = tech.tags.length > 0 ? (' [' + tech.tags.join(' · ') + ']') : '';
 
@@ -745,7 +797,7 @@ async function queryPunkflix(tmdbId, mediaType, season, episode, meta) {
                 quality: qualityLabel,
                 isAdaptive: false,
                 streamType: isMkvFile ? 'Direct MKV' : 'Direct MP4',
-                size: mediaType === 'movie' ? '2.2 GB' : '850 MB',
+                size: '',
                 type: isMkvFile ? 'mkv' : 'mp4',
                 format: isMkvFile ? 'mkv' : 'mp4',
                 container: isMkvFile ? 'mkv' : 'mp4',
@@ -788,7 +840,7 @@ async function queryPunkflix(tmdbId, mediaType, season, episode, meta) {
                 quality: qLbl,
                 isAdaptive: isAdaptive,
                 streamType: streamTypeLabel,
-                size: item.size || (mediaType === 'movie' ? '1.8 GB' : '650 MB'),
+                size: item.size || '',
                 type: isHls ? 'm3u8' : 'mp4',
                 format: isHls ? 'hls' : 'mp4',
                 container: isHls ? 'hls' : 'mp4',
@@ -822,7 +874,7 @@ async function queryVdrkSubtitles(tmdbId, mediaType, season, episode) {
         var subUrl = mediaType === 'movie'
             ? (SUB_VDRK_URL + '/movie/' + encodeURIComponent(tmdbId))
             : (SUB_VDRK_URL + '/tv/' + encodeURIComponent(tmdbId) + '/' + (season || 1) + '/' + (episode || 1));
-        var res = await fetchWithTimeout(subUrl, { headers: { 'User-Agent': USER_AGENT } }, 2200);
+        var res = await fetchWithTimeout(subUrl, { headers: { 'User-Agent': USER_AGENT } }, 6500);
         if (!res.ok) return [];
         var list = await res.json();
         if (!Array.isArray(list)) return [];

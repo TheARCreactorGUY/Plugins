@@ -10,8 +10,8 @@
    CONFIG BLOCK: If site changes domain, update ONLY the URLs in this block.
    ========================================================================= */
 var BASE_URL = 'https://net11.cc';
-var VERIFY_BASE = 'https://net89.cc';
-var VERIFY_BASES = ['https://net89.cc', 'https://net52.cc'];
+var VERIFY_BASE = 'https://net90.cc';
+var VERIFY_BASES = ['https://net90.cc', 'https://net89.cc', 'https://net52.cc'];
 var VERIFY_URL = VERIFY_BASE + '/verify.php';
 var DEFAULT_API_BASE = 'https://tv.imgcdn.kim';
 var SUB_VDRK_URL = 'https://sub.vdrk.site/v2';
@@ -237,7 +237,7 @@ async function queryVdrkSubtitles(tmdbId, isMovie, sNum, eNum) {
         var subUrl = isMovie
             ? (SUB_VDRK_URL + '/movie/' + encodeURIComponent(tmdbId))
             : (SUB_VDRK_URL + '/tv/' + encodeURIComponent(tmdbId) + '/' + sNum + '/' + eNum);
-        var res = await safeFetch(subUrl, { headers: { 'User-Agent': DEFAULT_HEADERS['User-Agent'] } }, 4500);
+        var res = await safeFetch(subUrl, { headers: { 'User-Agent': DEFAULT_HEADERS['User-Agent'] } }, 6500);
         if (!res.ok) return [];
         var list = await res.json();
         if (!Array.isArray(list)) return [];
@@ -334,7 +334,7 @@ function parseMasterPlaylist(m3u8Text, baseUrl, streamHeaders, fallbackOrigLang)
                     name: displaySub,
                     headers: streamHeaders || {
                         'User-Agent': DEFAULT_HEADERS['User-Agent'],
-                        'Referer': VERIFY_BASE + '/'
+                        'Referer': activeVerifyBase + '/'
                     }
                 });
             }
@@ -438,7 +438,7 @@ async function resolveMetadata(tmdbId, mediaType, extraArgs) {
     if (!title || !year || !origLang || (!isMovie && (!lastYear || seasons.length === 0))) {
         try {
             var tmdbType = isMovie ? 'movie' : 'tv';
-            var res = await safeFetch(TMDB_PROXY_URL + '/' + tmdbType + '/' + tmdbId + '?language=en-US', {}, 2500);
+            var res = await safeFetch(TMDB_PROXY_URL + '/' + tmdbType + '/' + tmdbId + '?language=en-US', {}, 6000);
             if (res.ok) {
                 var data = await res.json();
                 title = title || data.title || data.name || '';
@@ -463,8 +463,10 @@ async function resolveMetadata(tmdbId, mediaType, extraArgs) {
         } catch (e) {}
     }
 
+    if (!title) return null;
+
     return {
-        title: title || ('Media ' + tmdbId),
+        title: title,
         originalTitle: originalTitle || '',
         alternativeTitles: Array.isArray(extraArgs.alternativeTitles) ? extraArgs.alternativeTitles : [],
         year: year || '',
@@ -1289,34 +1291,40 @@ async function searchAndResolveOtt(ott, meta, isMovie, season, episode, cookie, 
 }
 
 async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
-    var callArgs = (typeof globalThis !== 'undefined' && globalThis.__CALL_ARGS__) || {};
-    extraArgs = Object.assign({}, callArgs, extraArgs || {});
+    try {
+        var callArgs = (typeof globalThis !== 'undefined' && globalThis.__CALL_ARGS__) || {};
+        extraArgs = Object.assign({}, callArgs, extraArgs || {});
 
-    if (!tmdbId) return [];
+        if (!tmdbId) return [];
 
-    var isMovie = mediaType === 'movie';
-    var sNum = Number(season) || 1;
-    var eNum = Number(episode) || 1;
+        var isMovie = mediaType === 'movie';
+        var sNum = Number(season) || 1;
+        var eNum = Number(episode) || 1;
 
-    var vdrkPromise = queryVdrkSubtitles(tmdbId, isMovie, sNum, eNum);
-    var init = await Promise.all([
-        resolveMetadata(tmdbId, mediaType, extraArgs),
-        getSessionCookie(false)
-    ]);
-    var meta = init[0];
-    var cookie = init[1];
+        var vdrkPromise = queryVdrkSubtitles(tmdbId, isMovie, sNum, eNum);
+        var init = await Promise.all([
+            resolveMetadata(tmdbId, mediaType, extraArgs),
+            getSessionCookie(false)
+        ]);
+        var meta = init[0];
+        var cookie = init[1];
+        if (!meta || !meta.title) return [];
 
-    var results = await Promise.all(OTT_PLATFORMS.map(function(ott) {
-        return searchAndResolveOtt(ott, meta, isMovie, sNum, eNum, cookie, vdrkPromise);
-    }));
+        var results = await Promise.all(OTT_PLATFORMS.map(function(ott) {
+            return searchAndResolveOtt(ott, meta, isMovie, sNum, eNum, cookie, vdrkPromise);
+        }));
 
-    var resolved = results.filter(Boolean);
-    resolved.sort(function(a, b) {
-        return (b._maxPixels || 0) - (a._maxPixels || 0);
-    });
-    var streams = resolved.map(function(entry) { return entry.stream; });
-    console.log('[Net77] Discovered ' + streams.length + ' stream(s)');
-    return streams;
+        var resolved = results.filter(Boolean);
+        resolved.sort(function(a, b) {
+            return (b._maxPixels || 0) - (a._maxPixels || 0);
+        });
+        var streams = resolved.map(function(entry) { return entry.stream; });
+        console.log('[Net77] Discovered ' + streams.length + ' stream(s)');
+        return streams;
+    } catch (fatal) {
+        console.error('[Net77] Fatal error in getStreams:', fatal && fatal.message ? fatal.message : fatal);
+        return [];
+    }
 }
 
 if (typeof module !== 'undefined' && module.exports) {

@@ -112,12 +112,17 @@ function cleanTitle(t) {
 
 function parseQuality(text) {
     var raw = String(text || '').toLowerCase();
-    var lower = raw.replace(/\bds4k\b/g, '').replace(/4k\s*remaster(?:ed)?/g, '');
-    if (lower.indexOf('2160p') !== -1) return '4K 2160p';
-    if (lower.indexOf('1080p') !== -1 || /\bfhd\b/.test(lower)) return '1080p';
-    if (lower.indexOf('720p') !== -1 || /\bhd\b(?!\s*r\b)/.test(lower.replace(/\bhdr(?:10(?:\+)?)?\b/g, ''))) return '720p';
-    if (lower.indexOf('480p') !== -1 || /\bsd\b/.test(lower)) return '480p';
+    if (/\b2160p\b/.test(raw)) return '4K 2160p';
+    if (/\b(?:1080[pi]|fhd)\b/.test(raw)) return '1080p';
+    if (/\b720p\b/.test(raw)) return '720p';
+    if (/\b(?:480|576)p\b|\bsd\b/.test(raw)) return '480p';
+    var lower = raw.replace(/\bds-?4k\b/g, '')
+                   .replace(/\b4k[-_ ]?hdhub[a-z0-9.]*\b/g, '')
+                   .replace(/4k[- ]?remaster(?:ed)?/g, '')
+                   .replace(/4k[- ]?sdr/g, '')
+                   .replace(/4k[- ]?hdr/g, '');
     if (/\b(?:4k|uhd)\b/.test(lower)) return '4K 2160p';
+    if (/\bhd\b(?!\s*r\b)/.test(lower.replace(/\bhdr(?:10(?:\+)?)?\b/g, ''))) return '720p';
     return '1080p';
 }
 
@@ -166,13 +171,20 @@ function extractMediaTags(text) {
 
 function parseAudio(text) {
     var upper = String(text || '').toUpperCase();
-    var isMulti = upper.indexOf('MULTI') !== -1 || upper.indexOf('DUAL') !== -1 ||
-                 (upper.indexOf('HINDI') !== -1 && upper.indexOf('ENGLISH') !== -1);
+    var isMulti = /\b(?:MULTI|DUAL|MULTI-AUDIO|DUAL-AUDIO)\b/.test(upper) ||
+                 (/\b(?:HINDI|HIN)\b/.test(upper) && /\b(?:ENGLISH|ENG)\b/.test(upper));
     var langs = [];
-    if (upper.indexOf('HINDI') !== -1 || upper.indexOf('HIN') !== -1) langs.push('HIN');
-    if (upper.indexOf('ENGLISH') !== -1 || upper.indexOf('ENG') !== -1) langs.push('ENG');
-    if (upper.indexOf('TAMIL') !== -1 || upper.indexOf('TAM') !== -1) langs.push('TAM');
-    if (upper.indexOf('TELUGU') !== -1 || upper.indexOf('TEL') !== -1) langs.push('TEL');
+    if (/\b(?:HINDI|HIN)\b/.test(upper)) langs.push('HIN');
+    if (/\b(?:ENGLISH|ENG)\b/.test(upper)) langs.push('ENG');
+    if (/\b(?:TAMIL|TAM)\b/.test(upper)) langs.push('TAM');
+    if (/\b(?:TELUGU|TEL)\b/.test(upper)) langs.push('TEL');
+    if (/\b(?:MALAYALAM|MAL)\b/.test(upper)) langs.push('MAL');
+    if (/\b(?:KANNADA|KAN)\b/.test(upper)) langs.push('KAN');
+    if (/\b(?:JAPANESE|JPN|JAP)\b/.test(upper)) langs.push('JPN');
+    if (/\b(?:KOREAN|KOR)\b/.test(upper)) langs.push('KOR');
+    if (/\b(?:SPANISH|SPA)\b/.test(upper)) langs.push('SPA');
+    if (/\b(?:FRENCH|FRA|FRE)\b/.test(upper)) langs.push('FRA');
+    if (/\b(?:GERMAN|GER|DEU)\b/.test(upper)) langs.push('GER');
 
     var distinct = [];
     for (var i = 0; i < langs.length; i++) {
@@ -184,7 +196,8 @@ function parseAudio(text) {
     }
     if (distinct.length === 1) {
         var tag = distinct[0];
-        return { isMulti: false, primary: tag === 'HIN' ? 'Hindi' : (tag === 'ENG' ? 'English' : tag), tag: tag, badge: '[' + tag + ']' };
+        var names = { 'HIN': 'Hindi', 'ENG': 'English', 'TAM': 'Tamil', 'TEL': 'Telugu', 'MAL': 'Malayalam', 'KAN': 'Kannada', 'JPN': 'Japanese', 'KOR': 'Korean', 'SPA': 'Spanish', 'FRA': 'French', 'GER': 'German' };
+        return { isMulti: false, primary: names[tag] || tag, tag: tag, badge: '[' + tag + ']' };
     }
     return { isMulti: false, primary: 'English', tag: 'ENG', badge: '[ENG]' };
 }
@@ -194,8 +207,8 @@ async function resolveMetadata(tmdbId, mediaType, extraArgs) {
         return { title: extraArgs.title, year: extraArgs.year || extraArgs.releaseYear || '' };
     }
     try {
-        var endpoint = TMDB_PROXY_URL + '/' + (mediaType === 'movie' ? 'movie' : 'tv') + '/' + tmdbId + '?api_key=tmdb';
-        var resp = await safeFetch(endpoint, { headers: { 'Accept': 'application/json' } }, 2500);
+        var endpoint = TMDB_PROXY_URL + '/' + (mediaType === 'movie' ? 'movie' : 'tv') + '/' + tmdbId;
+        var resp = await safeFetch(endpoint, { headers: { 'Accept': 'application/json' } }, 4500);
         if (resp.ok) {
             var data = await resp.json();
             if (data) {
@@ -667,7 +680,7 @@ async function queryVdrkSubtitles(tmdbId, isMovie, sNum, eNum) {
         var subUrl = isMovie
             ? (SUB_VDRK_URL + '/movie/' + encodeURIComponent(tmdbId))
             : (SUB_VDRK_URL + '/tv/' + encodeURIComponent(tmdbId) + '/' + sNum + '/' + eNum);
-        var res = await safeFetch(subUrl, { headers: { 'User-Agent': USER_AGENT } }, 2200);
+        var res = await safeFetch(subUrl, { headers: { 'User-Agent': USER_AGENT } }, 5500);
         if (!res.ok) return [];
         var list = await res.json();
         if (!Array.isArray(list)) return [];

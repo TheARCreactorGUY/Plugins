@@ -24,7 +24,7 @@ var CLEAN_CDN_RE = /r2\.cloudflarestorage\.com|\.r2\.dev|googleusercontent\.com|
 /* ========================================================================= */
 
 var USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
-var AD_BLACKLIST_RE = /busycdn|rtmark|redirect|advert|ad\.|shortlink|clk/i;
+var AD_BLACKLIST_RE = /(?:^|[./_-])(?:busycdn|rtmark|shortlink|advert)(?:[./_-]|$)|\/\/ad\.|fuckingfast\.net|rapidgator|1fichier|katfile|macdn\.aoneroom\.com\/other\/2026\/10\/10\/80da52722ee7de7a4303290af6783424\.mp4|80da52722ee7de7a4303290af6783424\.mp4/i;
 
 var FLIKHUB_SOURCES = [
     { id: 'zendaya', label: 'Zendaya' },
@@ -156,13 +156,20 @@ function normalizeQualityLabel(raw) {
         if (w >= 800 || h >= 450) return '480p';
         return qualityFromHeight(h);
     }
-    if (/2160|4k|uhd/i.test(q)) return '4K 2160p';
-    if (/1440|2k/i.test(q)) return '1440p';
-    if (/1080/i.test(q)) return '1080p';
-    if (/720/i.test(q)) return '720p';
-    if (/480|576/i.test(q)) return '480p';
-    if (/360/i.test(q)) return '360p';
+    if (/2160p?\b/i.test(q)) return '4K 2160p';
+    if (/1440p?\b/i.test(q)) return '1440p';
+    if (/1080[pi]?\b|\bfhd\b/i.test(q)) return '1080p';
+    if (/720p?\b/i.test(q)) return '720p';
+    if (/(?:480|576)p?\b|\bsd\b/i.test(q)) return '480p';
+    if (/360p?\b/i.test(q)) return '360p';
     if (/^\d{3,4}$/.test(q)) return q + 'p';
+    var cleaned = q
+        .replace(/\bds-?4k\b/gi, '')
+        .replace(/4k[- ]?remaster(?:ed)?/gi, '')
+        .replace(/4k[- ]?(?:sdr|hdr)/gi, '');
+    if (/\b(?:4k|uhd)\b/i.test(cleaned)) return '4K 2160p';
+    if (/\b2k\b/i.test(cleaned)) return '1440p';
+    if (/\bhd\b/i.test(cleaned)) return '720p';
     return q;
 }
 
@@ -275,7 +282,42 @@ function buildAudioMetaFromList(langCodes, fallbackCode) {
 }
 
 function resolveRelUrl(rel, base) {
-    try { return new URL(rel, base).toString(); } catch (_) { return rel; }
+    rel = String(rel || '').trim();
+    if (!rel) return '';
+    if (/^https?:\/\//i.test(rel)) return rel;
+    var m = String(base || '').match(/^(https?):\/\/([^\/?#]+)([^?#]*)/i);
+    if (!m) return rel;
+    var scheme = m[1].toLowerCase();
+    var authority = m[2];
+    var basePath = m[3] || '/';
+    if (rel.indexOf('//') === 0) return scheme + ':' + rel;
+    var combined;
+    if (rel.charAt(0) === '/') {
+        combined = rel;
+    } else if (rel.charAt(0) === '?') {
+        combined = basePath + rel;
+    } else {
+        combined = basePath.replace(/\/[^\/]*$/, '/') + rel;
+    }
+    var qIdx = combined.indexOf('?');
+    var hIdx = combined.indexOf('#');
+    var splitIdx = combined.length;
+    if (qIdx >= 0 && qIdx < splitIdx) splitIdx = qIdx;
+    if (hIdx >= 0 && hIdx < splitIdx) splitIdx = hIdx;
+    var rawPath = combined.slice(0, splitIdx);
+    var suffix = combined.slice(splitIdx);
+    var parts = rawPath.split('/');
+    var out = [];
+    for (var i = 0; i < parts.length; i++) {
+        var seg = parts[i];
+        if (!seg || seg === '.') continue;
+        if (seg === '..') {
+            if (out.length > 0) out.pop();
+        } else {
+            out.push(seg);
+        }
+    }
+    return scheme + '://' + authority + '/' + out.join('/') + suffix;
 }
 
 function extractPlaylistUrls(txt) {
@@ -299,7 +341,7 @@ async function resolveMetadata(tmdbId, mediaType, extraArgs) {
             var tmdbType = mediaType === 'movie' ? 'movie' : 'tv';
             var metaRes = await fetchWithTimeout(TMDB_PROXY_URL + '/' + tmdbType + '/' + encodeURIComponent(tmdbId), {
                 headers: { 'User-Agent': USER_AGENT, 'Referer': BASE_URL + '/' }
-            }, 3000);
+            }, 4000);
             if (metaRes && metaRes.ok) {
                 var m = await metaRes.json();
                 title = title || m.title || m.name || '';
@@ -312,7 +354,8 @@ async function resolveMetadata(tmdbId, mediaType, extraArgs) {
 
     return {
         title: title || ('Media ' + tmdbId),
-        year: year ? String(year) : '2020',
+        hasResolvedTitle: !!title,
+        year: year ? String(year) : '',
         originalLanguage: origLang || (mediaType === 'anime' ? 'ja' : 'en')
     };
 }
@@ -372,7 +415,12 @@ function parseMpdManifest(xmlText, mpdUrl, meta) {
                     if (segTmplMatch) {
                         var initMatch = segTmplMatch[1].match(/\binitialization\s*=\s*["']([^"']+)["']/i);
                         if (initMatch && initMatch[1]) {
-                            var initRel = initMatch[1].replace(/\$RepresentationID\$/g, repId).replace(/&amp;/g, '&');
+                            var bwm = rAttrs.match(/\bbandwidth\s*=\s*["']([^"']+)["']/i);
+                            var bw = bwm ? bwm[1] : '0';
+                            var initRel = initMatch[1]
+                                .replace(/\$RepresentationID\$/g, repId)
+                                .replace(/\$Bandwidth\$/g, bw)
+                                .replace(/&amp;/g, '&');
                             var segBase = baseUrls.length > 0 ? resolveRelUrl(baseUrls[0], mpdUrl) : mpdUrl;
                             firstInitUrl = resolveRelUrl(initRel, segBase);
                         }
@@ -404,6 +452,8 @@ async function verifyAndInspectMpd(mpdUrl, hdrs, meta) {
     try {
         var r = await fetchWithTimeout(mpdUrl, { headers: hdrs }, 3800);
         if (!r || r.status < 200 || r.status >= 400) return null;
+        var cfM = (r.headers.get('cf-mitigated') || '').toLowerCase();
+        if (cfM.indexOf('challenge') >= 0) return null;
         var xml = await r.text();
         if (!xml || xml.indexOf('<MPD') === -1) return null;
 
@@ -414,8 +464,10 @@ async function verifyAndInspectMpd(mpdUrl, hdrs, meta) {
             }, 3200).catch(function() { return null; });
             try { if (sr && sr.body && typeof sr.body.cancel === 'function') sr.body.cancel(); } catch (_) {}
             if (!sr || sr.status < 200 || sr.status >= 400) return null;
+            var sCf = (sr.headers.get('cf-mitigated') || '').toLowerCase();
+            if (sCf.indexOf('challenge') >= 0) return null;
             var sCt = (sr.headers.get('content-type') || '').toLowerCase();
-            if (sCt.indexOf('text/html') >= 0) return null;
+            if (sCt.indexOf('text/html') >= 0 || sCt.indexOf('application/json') >= 0) return null;
         }
         return parsed;
     } catch (_) {
@@ -508,10 +560,24 @@ async function verifyAndInspectStream(st, meta) {
 
             var segUrl = resolveRelUrl(segEntries[0], baseUrl);
             var sr = await fetchWithTimeout(segUrl, { headers: Object.assign({}, hdrs, { 'Range': 'bytes=0-63' }) }, 3000).catch(function() { return null; });
-            try { if (sr && sr.body && typeof sr.body.cancel === 'function') sr.body.cancel(); } catch (_) {}
-            if (!sr || sr.status < 200 || sr.status >= 400) return false;
+            if (!sr || sr.status < 200 || sr.status >= 400) {
+                try { if (sr && sr.body && typeof sr.body.cancel === 'function') sr.body.cancel(); } catch (_) {}
+                return false;
+            }
+            var sCf = (sr.headers.get('cf-mitigated') || '').toLowerCase();
             var sCt = (sr.headers.get('content-type') || '').toLowerCase();
-            return sCt.indexOf('text/html') === -1;
+            if (sCf.indexOf('challenge') >= 0 || sCt.indexOf('text/html') >= 0 || sCt.indexOf('image/png') >= 0) {
+                try { if (sr.body && typeof sr.body.cancel === 'function') sr.body.cancel(); } catch (_) {}
+                return false;
+            }
+            var segLen = parseInt(sr.headers.get('content-length') || '0', 10);
+            if (sr.status === 206 || (segLen > 0 && segLen <= 8192)) {
+                var sHead = (await sr.text()).slice(0, 64);
+                if ((sHead.indexOf('PNG') >= 0 && sHead.indexOf('IHDR') >= 0) || /<(?:!doctype|html)\b/i.test(sHead)) return false;
+            } else {
+                try { if (sr.body && typeof sr.body.cancel === 'function') sr.body.cancel(); } catch (_) {}
+            }
+            return true;
         }
 
         // Direct MP4 / MKV check
@@ -525,12 +591,14 @@ async function verifyAndInspectStream(st, meta) {
         }
         try { if (dr && dr.body && typeof dr.body.cancel === 'function') dr.body.cancel(); } catch (_) {}
         if (!dr || dr.status < 200 || dr.status >= 400) return false;
+        var dCf = (dr.headers.get('cf-mitigated') || '').toLowerCase();
+        if (dCf.indexOf('challenge') >= 0) return false;
         var ct = (dr.headers.get('content-type') || '').toLowerCase();
         if (ct.indexOf('text/html') >= 0 || ct.indexOf('application/json') >= 0) return false;
         if (ct.indexOf('matroska') >= 0) {
             st.format = 'mkv';
             st.container = 'mkv';
-            st.type = 'mp4';
+            st.type = 'mkv';
             st.streamType = 'Direct MKV';
         }
         return true;
@@ -555,23 +623,33 @@ async function queryVidcine(tmdbId, mediaType, season, episode, meta) {
     var mpdCandidates = [];
     var fileCandidates = [];
 
+    var sawPlaceholder = false;
     async function fetchFlikhubSource(src) {
         var apiUrl = isMovie
             ? (FLIKHUB_API_BASE + '/movie?id=' + encodeURIComponent(tmdbId) + '&mode=json&sources=' + src.id + '&hevc=1')
             : (FLIKHUB_API_BASE + '/tv?id=' + encodeURIComponent(tmdbId) + '&season=' + (season || 1) + '&episode=' + (episode || 1) + '&mode=json&sources=' + src.id + '&hevc=1');
 
-        var res = await fetchWithTimeout(apiUrl, { headers: flikHeaders }, 4500);
+        var res = await fetchWithTimeout(apiUrl, { headers: flikHeaders }, 2500);
         if (!res || !res.ok) return;
         var json = await res.json();
         var item = json && json.source;
         if (!item || !item.url || typeof item.url !== 'string') return;
-        if (AD_BLACKLIST_RE.test(item.url)) return;
+        if (AD_BLACKLIST_RE.test(item.url)) {
+            sawPlaceholder = true;
+            return;
+        }
 
         var u = item.url.trim();
         var canonicalKey = u;
         try {
-            var inner = new URL(u).searchParams.get('url');
-            if (inner) canonicalKey = inner;
+            var inner = decodeURIComponent((u.match(/[?&]url=([^&#]+)/) || [])[1] || '');
+            if (inner) {
+                if (AD_BLACKLIST_RE.test(inner)) {
+                    sawPlaceholder = true;
+                    return;
+                }
+                canonicalKey = inner;
+            }
         } catch (_) {}
 
         if (seenCandidates[canonicalKey]) return;
@@ -587,7 +665,7 @@ async function queryVidcine(tmdbId, mediaType, season, episode, meta) {
     }
 
     await Promise.allSettled(FLIKHUB_SOURCES.map(fetchFlikhubSource));
-    if (mpdCandidates.length === 0 && fileCandidates.length === 0) {
+    if (!sawPlaceholder && mpdCandidates.length === 0 && fileCandidates.length === 0) {
         await Promise.allSettled(FLIKHUB_FALLBACK_SOURCES.map(fetchFlikhubSource));
     }
 
@@ -731,7 +809,9 @@ async function queryPunkflix(tmdbId, mediaType, season, episode, meta) {
     try {
         var isMovie = mediaType === 'movie';
         var epTag = !isMovie ? ('S' + String(season || 1).padStart(2, '0') + 'E' + String(episode || 1).padStart(2, '0')) : '';
-        var titlePrefix = !isMovie ? (meta.title + ' ' + epTag) : (meta.title + (meta.year ? ' (' + meta.year + ')' : ''));
+        var effTitle = (meta && meta.hasResolvedTitle) ? meta.title : (data.series || data.title || meta.title);
+        var effYear = (meta && meta.year) ? meta.year : (data.year ? String(data.year) : '');
+        var titlePrefix = !isMovie ? (effTitle + ' ' + epTag) : (effTitle + (effYear ? ' (' + effYear + ')' : ''));
         var url = isMovie
             ? (PUNKFLIX_BASE + '/movie/' + encodeURIComponent(tmdbId) + '.json')
             : (PUNKFLIX_BASE + '/tv/' + encodeURIComponent(tmdbId) + '/' + (season || 1) + '/' + (episode || 1) + '.json');
@@ -830,7 +910,7 @@ async function queryPunkflix(tmdbId, mediaType, season, episode, meta) {
                 isAdaptive: false,
                 streamType: isMkv ? 'Direct MKV' : 'Direct MP4',
                 size: isMovie ? '2.4 GB' : '850 MB',
-                type: 'mp4',
+                type: isMkv ? 'mkv' : 'mp4',
                 format: isMkv ? 'mkv' : 'mp4',
                 container: isMkv ? 'mkv' : 'mp4',
                 provider: 'arrowtv',
@@ -856,6 +936,7 @@ async function queryPunkflix(tmdbId, mediaType, season, episode, meta) {
                     var tSuf = validSt.tags.length > 0 ? (' [' + validSt.tags.join(' · ') + ']') : '';
                     validSt.name = 'ArrowTV | Cinezo › ' + sLbl + ' • ' + validSt.audio.primary + ' ' + validSt.audio.badge + ' (' + validSt.quality + ')' + tSuf;
                     validSt.title = titlePrefix + ' ' + validSt.audio.badge + ' - ArrowTV Cinezo ' + sLbl + ' [' + validSt.quality + ']' + tSuf;
+                    validSt.rawTitle = titlePrefix + ' ' + validSt.quality + ' ' + validSt.audio.badge + tSuf;
                     validSt.description = [validSt.streamType, validSt.quality, validSt.audio.primary].concat(validSt.tags).join(' • ');
                     streams.push(validSt);
                 }
@@ -871,7 +952,7 @@ async function queryVdrkSubtitles(tmdbId, mediaType, season, episode) {
         var subUrl = mediaType === 'movie'
             ? (SUB_VDRK_URL + '/movie/' + encodeURIComponent(tmdbId))
             : (SUB_VDRK_URL + '/tv/' + encodeURIComponent(tmdbId) + '/' + (season || 1) + '/' + (episode || 1));
-        var res = await fetchWithTimeout(subUrl, { headers: { 'User-Agent': USER_AGENT } }, 2800);
+        var res = await fetchWithTimeout(subUrl, { headers: { 'User-Agent': USER_AGENT } }, 5000);
         if (!res || !res.ok) return [];
         var list = await res.json();
         if (!Array.isArray(list)) return [];
@@ -891,12 +972,12 @@ async function queryVdrkSubtitles(tmdbId, mediaType, season, episode) {
 }
 
 async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
-    var callArgs = (typeof globalThis !== 'undefined' && globalThis.__CALL_ARGS__) || {};
-    extraArgs = Object.assign({}, callArgs, extraArgs || {});
-
-    if (!tmdbId) return [];
-
     try {
+        var callArgs = (typeof globalThis !== 'undefined' && globalThis.__CALL_ARGS__) || {};
+        extraArgs = Object.assign({}, callArgs, extraArgs || {});
+
+        if (!tmdbId) return [];
+
         var vdrkPromise = queryVdrkSubtitles(tmdbId, mediaType, season, episode);
         var meta = await resolveMetadata(tmdbId, mediaType, extraArgs);
 
@@ -933,7 +1014,7 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
         }
 
         // Prefer Cinezo Multi-Audio / Direct MKV + HLS alongside VidCine HEVC DASH
-        for (var rIdx = 0; rIdx < 2; rIdx++) {
+        for (var rIdx = 1; rIdx >= 0; rIdx--) {
             var r = results[rIdx];
             if (r.status === 'fulfilled' && r.value) {
                 pushStreams(r.value.streams);

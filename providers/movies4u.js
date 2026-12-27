@@ -11,10 +11,10 @@
 /* =========================================================================
    CONFIG BLOCK: If site changes domain, update ONLY the URLs in this block.
    ========================================================================= */
-var BASE_URL = 'https://movies4u.fast';
+var BASE_URL = 'https://movies4u.fan';
 var BACKUP_URLS = [
-    'https://movies4u.fast',
-    'https://movies4u.cc'
+    'https://movies4u.fan',
+    'https://movies4u.fast'
 ];
 var GATEWAY_HOST = 'mdrive.sbs';
 var VCLOUD_HOST = 'vcloud.my';
@@ -337,7 +337,7 @@ async function resolveMetadata(tmdbId, mediaType, extraArgs) {
             var tmdbType = mediaType === 'movie' ? 'movie' : 'tv';
             var res = await safeFetch(TMDB_PROXY_URL + '/' + tmdbType + '/' + encodeURIComponent(tmdbId), {
                 headers: { 'User-Agent': USER_AGENT }
-            }, 2500);
+            }, 4000);
             if (res && res.ok) {
                 var meta = await res.json();
                 title = title || meta.title || meta.name || '';
@@ -362,7 +362,7 @@ async function queryVdrkSubtitles(tmdbId, isMovie, sNum, eNum) {
         var subUrl = isMovie
             ? (SUB_VDRK_URL + '/movie/' + encodeURIComponent(tmdbId))
             : (SUB_VDRK_URL + '/tv/' + encodeURIComponent(tmdbId) + '/' + sNum + '/' + eNum);
-        var res = await safeFetch(subUrl, { headers: { 'User-Agent': USER_AGENT } }, 2200);
+        var res = await safeFetch(subUrl, { headers: { 'User-Agent': USER_AGENT } }, 6500);
         if (!res || !res.ok) return [];
         var list = await res.json();
         if (!Array.isArray(list)) return [];
@@ -488,9 +488,10 @@ function scoreCandidates(candidates, meta, isMovie, sNum) {
         if (candClean.indexOf(targetClean) >= 0) score += 35;
 
         var strippedCand = cleanTitle(stripReleaseMetadata(cand.title));
+        var isColonSubtitle = new RegExp('^\\s*' + escapeRegExp(meta.title.trim()) + '\\s*:', 'i').test(decodeHtmlEntities(cand.title));
         if (strippedCand === targetClean) {
             score += 40;
-        } else if (targetWords.length === 1 && strippedCand.split(' ').filter(function(w) { return w && !stopWords[w]; }).length > 1) {
+        } else if (!isColonSubtitle && targetWords.length === 1 && strippedCand.split(' ').filter(function(w) { return w && !stopWords[w]; }).length > 1) {
             // Reject different titles sharing a single-word name (e.g., "Dark Hole" when searching "Dark")
             score -= 120;
         }
@@ -702,6 +703,8 @@ async function analyzeCloudStreamHealth(streamUrl) {
         try { if (res && res.body && typeof res.body.cancel === 'function') res.body.cancel(); } catch (_) {}
 
         if (!res || res.status < 200 || res.status >= 400) return { ok: false, size: '', filename: '' };
+        var cfMit = (res.headers && (res.headers.get('cf-mitigated') || res.headers.get('Cf-Mitigated'))) || '';
+        if (/challenge/i.test(cfMit)) return { ok: false, size: '', filename: '' };
         var ct = (res.headers && (res.headers.get('content-type') || res.headers.get('Content-Type'))) || '';
         var lowerCt = ct.toLowerCase();
         if (lowerCt.indexOf('application/zip') >= 0 || lowerCt.indexOf('application/x-zip') >= 0 || lowerCt.indexOf('application/x-rar') >= 0) {
@@ -1058,6 +1061,7 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
             : '';
 
         var searchQueries = [searchTitle];
+        if (isMovie && meta.year) searchQueries.push(searchTitle + ' ' + meta.year);
         if (!isMovie) searchQueries.unshift(searchTitle + ' Season ' + sNum);
         if (shortTitle && shortTitle !== searchTitle && shortTitle.length >= 3) searchQueries.push(shortTitle);
 
@@ -1107,9 +1111,8 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
             if (allMdrive.length > 0) break;
         }
 
-        var externalSubs = await subsPromise;
         if (allMdrive.length === 0) {
-            console.log('[Movies4u] Discovered 0 stream(s), subtitles: ' + externalSubs.length);
+            console.log('[Movies4u] Discovered 0 stream(s), subtitles: 0');
             return [];
         }
 
@@ -1194,8 +1197,14 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
                 sourceType: tech.sourceType,
                 tags: tech.tags,
                 headers: srv.headers || { 'User-Agent': USER_AGENT },
-                subtitles: externalSubs
+                subtitles: []
             });
+        }
+
+        var externalSubs = [];
+        if (streams.length > 0) {
+            try { externalSubs = await subsPromise; } catch (_) { externalSubs = []; }
+            for (var si = 0; si < streams.length; si++) streams[si].subtitles = externalSubs;
         }
 
         streams.sort(function(a, b) {
