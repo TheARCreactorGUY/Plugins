@@ -1,12 +1,12 @@
 {
   "name": "Community-Providers",
-  "version": "3.10.1",
+  "version": "3.11.0",
   "scrapers": [
     {
       "id": "movy",
       "name": "Movy",
-      "description": "High-speed 17-server streaming provider for movies, TV shows, and anime powered by movy.sc (Miami, Boise, Nashville, Chicago, Phoenix, Vegas, Reno, Oakland, Seattle, Portland, Austin, Dallas, Munich, Berlin, Paris, Delhi, Cancun) with Server/Subserver metadata, Adaptive HLS & DASH support, live segment verification, and cross-server subtitle aggregation",
-      "version": "1.8.1",
+      "description": "High-speed 17-server streaming provider for movies, TV shows, and anime powered by movy.sc (Miami, Boise, Nashville, Chicago, Phoenix, Vegas, Reno, Oakland, Seattle, Portland, Austin, Dallas, Munich, Berlin, Paris, Delhi, Cancun) with Vault-first TMDB metadata, Adaptive HLS & DASH verification, live segment checks, and OpenSubtitles v3 + VDRK v2 subtitles",
+      "version": "1.8.2",
       "author": "Euthopiar Core Team",
       "supportedTypes": [
         "movie",
@@ -34,8 +34,8 @@
     {
       "id": "bingr",
       "name": "Bingr",
-      "description": "High-speed multi-source streaming provider for movies, TV shows, and anime aggregated from bingr.st native encrypted servers (Edge, Edge 4K, Zephyr, Nimbus, Flux, Citadel, Comet, Ember, Prism) and Cinezo/Punkflix/Vidbolt endpoints with Server/Subserver tags, Adaptive HLS vs Direct classification, ISO audio normalization, and WebVTT subtitles",
-      "version": "1.7.1",
+      "description": "High-speed multi-source streaming provider for movies, TV shows, and anime aggregated from bingr.st native encrypted servers and Cinezo/Punkflix/Vidbolt endpoints with per-track audio/HDR/codec badges, Vault-first TMDB metadata, Adaptive HLS vs Direct classification, and OpenSubtitles v3 + VDRK v2 subtitles",
+      "version": "1.7.2",
       "author": "Euthopiar Core Team",
       "supportedTypes": [
         "movie",
@@ -60,8 +60,8 @@
     {
       "id": "4khdhub",
       "name": "4KHDHub",
-      "description": "Native high-speed direct stream provider for Movies, TV Shows, Webseries, and Anime aggregated from 4khdhub.lol featuring health-checked FSL R2, 10Gbps Pixel Cloud, ZipDisk, Pixeldrain, and TBOX servers with source-accurate HDR/SDR/HEVC/size tagging and subtitle aggregation",
-      "version": "1.9.4",
+      "description": "Native high-speed direct stream provider for Movies, TV Shows, Webseries, and Anime aggregated from 4khdhub.lol featuring magic-byte-verified FSL R2, 10Gbps Pixel Cloud, ZipDisk, Pixeldrain, and TBOX servers with Vault-first TMDB metadata, accurate HDR/SDR/HEVC/size badges, episode penalty filtering, and OpenSubtitles v3 + VDRK v2 subtitles",
+      "version": "2.0.0",
       "author": "Euthopiar Core Team",
       "supportedTypes": [
         "movie",
@@ -89,8 +89,8 @@
     {
       "id": "net77",
       "name": "NetMirror (Net77)",
-      "description": "Multi-OTT streaming provider aggregating adaptive master HLS streams from Netflix, Amazon Prime Video, and Disney+ Hotstar with parallel API discovery, multi-resolution playlist inspection, rich audio/HDR tags, and multi-language subtitles",
-      "version": "1.6.2",
+      "description": "Multi-OTT streaming provider aggregating adaptive master HLS streams from Netflix, Amazon Prime Video, and Disney+ Hotstar via net90.cc with Vault-first TMDB metadata, multi-resolution playlist inspection, rich audio/HDR tags, and OpenSubtitles v3 + VDRK v2 + native subtitles",
+      "version": "1.7.0",
       "author": "Euthopiar Core Team",
       "supportedTypes": [
         "movie",
@@ -103,7 +103,7 @@
       "formats": [
         "m3u8"
       ],
-      "logo": "https://net11.cc/favicon.ico",
+      "logo": "https://net90.cc/favicon.ico",
       "contentLanguage": [
         "en",
         "hi",
@@ -119,8 +119,8 @@
     {
       "id": "uhdmovies",
       "name": "UHDMovies",
-      "description": "Premier 4K UHD 2160p HDR, 1080p 10-bit HEVC, and 720p direct streaming provider powered by uhdmovies.forum featuring queued DriveSeed Google Cloud CDN / Pixeldrain resolution, technical badge extraction, and multi-language subtitles",
-      "version": "1.5.2",
+      "description": "Premier 4K UHD 2160p HDR, 1080p 10-bit HEVC, and 720p direct streaming provider powered by uhdmovies.forum featuring queued DriveSeed Google Cloud CDN / Pixeldrain resolution, magic-byte health checks, Vault-first TMDB metadata, technical badge extraction, and OpenSubtitles v3 + VDRK v2 subtitles (upstream currently CF-challenged)",
+      "version": "2.0.0",
       "author": "Euthopiar Core Team",
       "supportedTypes": [
         "movie",
@@ -146,8 +146,8 @@
     {
       "id": "freekz",
       "name": "Freekz",
-      "description": "High-speed multi-engine streaming provider for movies and TV shows powered by Freekz StreamHub featuring direct MP4 CDN mirrors (2160p, 1080p, 720p, 480p), strict Original + Dubbed matching, native libmpv header playback, and accurate multi-language captions",
-      "version": "2.6.2",
+      "description": "Multi-engine streaming provider for movies and TV shows powered by Freekz StreamHub featuring direct MP4 CDN mirrors, Vault-first TMDB metadata, strict Original + Dubbed matching, and decoy/short-clip filtering (upstream currently degraded)",
+      "version": "2.7.0",
       "author": "Euthopiar Core Team",
       "supportedTypes": [
         "movie",
@@ -178,8 +178,8 @@
     {
       "id": "vegamovies",
       "name": "VegaMovies",
-      "description": "Premier Bollywood, Hollywood, and regional high-speed direct stream provider powered by vegamovies34.co.in featuring Fast-DL R2, 10Gbps Google Cloud CDN, and HubCloud servers with technical codec/audio badges and subtitle aggregation",
-      "version": "1.6.3",
+      "description": "Bollywood, Hollywood, and regional high-speed direct stream provider powered by vegamoviez.im Typesense + rogmovies.hair WP-JSON resolving nexdrive -> vcloud.my / hubcloud.mov (with fastdl.beer fallback), magic-byte health checks, Vault-first TMDB metadata, accurate codec/audio/size badges, and OpenSubtitles v3 + VDRK v2 subtitles",
+      "version": "1.7.0",
       "author": "Euthopiar Core Team",
       "supportedTypes": [
         "movie",
@@ -194,7 +194,7 @@
         "mkv",
         "m3u8"
       ],
-      "logo": "https://vegamovies34.co.in/favicon.ico",
+      "logo": "https://vegamoviez.im/images/apple-touch-icon.png",
       "contentLanguage": [
         "hi",
         "en",
@@ -209,8 +209,8 @@
     {
       "id": "7movies",
       "name": "7Movies",
-      "description": "High-speed aggregator powered by 7movies.mn combining direct multi-GB Google CDN files (REMUX, BluRay, HDR, HEVC, Atmos) with parallel Cinezo/Punkflix/Vidbolt backends, multi-audio tagging, and multi-language WebVTT subtitles",
-      "version": "1.2.4",
+      "description": "High-speed aggregator powered by 7movies.mn combining direct multi-GB Google CDN / Cinezo MKV files (real Content-Range sizing, REMUX, BluRay, HDR, HEVC, DTS-HD/Atmos) with parallel Punkflix/Vidbolt backends, CF short-circuiting, Vault-first TMDB metadata, and OpenSubtitles v3 + VDRK v2 subtitles",
+      "version": "1.3.0",
       "author": "Euthopiar Core Team",
       "supportedTypes": [
         "movie",
@@ -239,12 +239,13 @@
     {
       "id": "fmovies",
       "name": "FMovies",
-      "description": "Dual-backend streaming provider powered by ww8-fmovies.com aggregating encrypted Vidnest (FlixHQ, YFlix, Rogflix, Vidzee, Lamda, Prime, Zeta, Hexa, AllMovies) and Vidrock CDN servers via native WebCrypto AES-GCM with live health checks, 429 worker fallback, and WebVTT subtitles",
-      "version": "1.4.2",
+      "description": "Dual-backend streaming provider for movies, TV shows, and anime powered by ww8-fmovies.com aggregating encrypted Vidnest and Vidrock CDN servers via native WebCrypto AES-GCM with disguised-MIME byte verification, Vault-first TMDB metadata, preview-clip filtering, and OpenSubtitles v3 + VDRK v2 subtitles",
+      "version": "1.5.0",
       "author": "Euthopiar Core Team",
       "supportedTypes": [
         "movie",
-        "tv"
+        "tv",
+        "anime"
       ],
       "filename": "providers/fmovies.js",
       "enabled": true,
@@ -268,8 +269,8 @@
     {
       "id": "hdhub4u",
       "name": "HDHub4u",
-      "description": "High-speed multi-audio direct CDN streaming provider powered by new19.hdhub4u.cl with parallel Pingora API domain failover, Typesense multi-season search, HubCDN / 10Gbps Pixel Cloud / ZipDisk / Pixeldrain / TBOX / health-checked FSL R2 servers, source-accurate quality/codec/size badges, and subtitle aggregation",
-      "version": "1.6.4",
+      "description": "High-speed multi-audio direct CDN streaming provider powered by new19.hdhub4u.cl with lazy Pingora failover, Typesense search, per-call gateway caching, HubCDN 429 cooldowns, magic-byte-verified FSL R2 / Pixel Cloud / ZipDisk / Pixeldrain / TBOX servers, Vault-first TMDB metadata, and OpenSubtitles v3 + VDRK v2 subtitles",
+      "version": "2.0.0",
       "author": "Euthopiar Core Team",
       "supportedTypes": [
         "movie",
@@ -297,8 +298,8 @@
     {
       "id": "netout",
       "name": "NetOut",
-      "description": "Multi-backend streaming provider for movies, TV shows, and anime powered by netout.pages.dev combining primary Watchout catalog servers (HLS, Watchout CDN, Orion, BigBang, KissKH) with dynamic EVDomain routing, Indian multi-audio detection, native subtitles, and 17-server Vidy.st failover",
-      "version": "1.2.1",
+      "description": "Multi-backend streaming provider for movies, TV shows, and anime powered by netout.pages.dev combining primary Watchout catalog servers (dynamic EVDomain rotation) with disguised-MIME byte verification, Vault-first TMDB metadata, OpenSubtitles v3 + VDRK v2 subtitles, and 16-server Vidy.st failover",
+      "version": "1.3.0",
       "author": "Euthopiar Core Team",
       "supportedTypes": [
         "movie",
@@ -329,8 +330,8 @@
     {
       "id": "arrowtv",
       "name": "ArrowTV",
-      "description": "Dual-backend streaming provider powered by arrowtv.net combining Cinezo (punkflix.net) 4K/1080p Multi-Audio HLS & Direct MKV/MP4 primary streams with VidCine (proxy3.flikhub.net / proxy.yenime.net) Adaptive DASH failover, live segment verification, and VTT subtitles",
-      "version": "1.0.1",
+      "description": "Dual-backend streaming provider powered by arrowtv.net combining Cinezo (punkflix.net) 4K/1080p Multi-Audio HLS & Direct MKV/MP4 primary streams with VidCine Adaptive DASH failover, per-track audio/HDR/codec badges, disguised-MIME byte verification, Vault-first TMDB metadata, and OpenSubtitles v3 + VDRK v2 subtitles",
+      "version": "1.1.0",
       "author": "Euthopiar Core Team",
       "supportedTypes": [
         "movie",
@@ -363,8 +364,8 @@
     {
       "id": "racz",
       "name": "Racz",
-      "description": "Dual-pipeline streaming provider powered by www.racz.to combining 17 regional Movies/TV servers (Miami, Boise, Nashville, Chicago, Vegas, Reno, Oakland, Seattle, Phoenix, Portland, Austin, Dallas, Munich, Berlin, Paris, Delhi, Cancun) with dedicated AniKoto Anime SUB & DUB servers, live Adaptive HLS/DASH verification, and VTT subtitles",
-      "version": "1.0.1",
+      "description": "Dual-pipeline streaming provider powered by www.racz.to combining 17 regional Movies/TV servers with dedicated AniKoto Anime SUB & DUB servers, Vault-first TMDB metadata, live Adaptive HLS/DASH verification, and OpenSubtitles v3 + VDRK v2 subtitles",
+      "version": "1.0.2",
       "author": "Euthopiar Core Team",
       "supportedTypes": [
         "movie",
@@ -396,8 +397,8 @@
     {
       "id": "1tamilmv",
       "name": "1TamilMV",
-      "description": "Regional and multi-audio movie & TV provider powered by www.1tamilmv.de (Tamil, Telugu, Hindi, Malayalam, Kannada, English) resolving official Cyberloom -> MessyCloud DIRECT MKV/MP4 CDN streams with HTTP 206 health checks, exact size/codec/HDR/Atmos/ESub tags, and WebVTT subtitles",
-      "version": "1.0.0",
+      "description": "Regional and multi-audio movie & TV provider powered by www.1tamilmv.nl (Tamil, Telugu, Hindi, Malayalam, Kannada, English) resolving Cyberloom -> MessyCloud DIRECT MKV/MP4 CDN streams with magic-byte health checks, Vault-first TMDB metadata, codec/HDR/Atmos/ESub tags, and OpenSubtitles v3 + VDRK v2 subtitles",
+      "version": "1.1.0",
       "author": "Euthopiar Core Team",
       "supportedTypes": [
         "movie",
@@ -411,7 +412,7 @@
         "mp4",
         "m3u8"
       ],
-      "logo": "https://www.1tamilmv.de/uploads/monthly_2020_09/58db8495c66f9_TMVICO.ico.6cbc0c2d9c2e07ae4018a3bb4975bb3e.ico.a8dc71fe3bd3607555703e6f02d85c99.ico",
+      "logo": "https://www.1tamilmv.nl/uploads/monthly_2020_09/58db8495c66f9_TMVICO.ico.6cbc0c2d9c2e07ae4018a3bb4975bb3e.ico.a8dc71fe3bd3607555703e6f02d85c99.ico",
       "contentLanguage": [
         "ta",
         "te",
@@ -425,12 +426,13 @@
     {
       "id": "movies4u",
       "name": "Movies4u",
-      "description": "Bollywood, Hollywood, South dubbed, and multi-season Web Series provider powered by movies4u.fan with WP-JSON search & mirror failover, mdrive.sbs -> vcloud.my double-Base64 gateway resolution to health-checked Pixeldrain and Cloudflare Workers direct MKV/MP4 streams, HDR/codec/Atmos/ESub tags, and WebVTT subtitles",
-      "version": "1.0.1",
+      "description": "Bollywood, Hollywood, South dubbed, anime, and multi-season Web Series provider powered by movies4u.fan with WP-JSON search & mirror failover, mdrive.mom/mdrive.sbs -> vcloud.my / hubcloud.mov gateway resolution to magic-byte-verified Pixeldrain and Cloudflare Workers direct MKV/MP4 streams, Vault-first TMDB metadata, HDR/codec/Atmos/ESub tags, and OpenSubtitles v3 + VDRK v2 subtitles",
+      "version": "1.1.0",
       "author": "Euthopiar Core Team",
       "supportedTypes": [
         "movie",
-        "tv"
+        "tv",
+        "anime"
       ],
       "filename": "providers/movies4u.js",
       "enabled": true,

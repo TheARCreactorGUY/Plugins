@@ -1,21 +1,24 @@
 /**
- * Net77 (NetMirror) Provider Plugin for Euthopiar / Universal Streaming Architecture
+ * Net77 (NetMirror) Provider Plugin for Euthopiar / Universal Streaming Architecture (v1.7.0)
  *
  * Dedicated provider for NetMirror (Netflix, Prime Video, Hotstar)
  * delivering Adaptive HLS Master Playlists (.m3u8) with multi-audio tracks
- * and WebVTT subtitle extraction across 30+ languages.
+ * and dual-source subtitles (native subscdn VTT + OpenSubtitles v3 + VDRK v2).
  */
 
 /* =========================================================================
    CONFIG BLOCK: If site changes domain, update ONLY the URLs in this block.
    ========================================================================= */
-var BASE_URL = 'https://net11.cc';
+var BASE_URL = 'https://net90.cc';
 var VERIFY_BASE = 'https://net90.cc';
+// Note: net11.cc / net77.cc are CF-challenged as of 2026-12-30; net89/net52 301 to net90.cc.
 var VERIFY_BASES = ['https://net90.cc', 'https://net89.cc', 'https://net52.cc'];
 var VERIFY_URL = VERIFY_BASE + '/verify.php';
 var DEFAULT_API_BASE = 'https://tv.imgcdn.kim';
+var OPENSUBS_V3_URL = 'https://opensubtitles-v3.strem.io';
 var SUB_VDRK_URL = 'https://sub.vdrk.site/v2';
-var TMDB_PROXY_URL = 'https://db.wecollege.net/3';
+var TMDB_VAULT_URL = 'https://euthopiar-vault.sehgalvansh716.workers.dev/3';
+var TMDB_FALLBACK_URL = 'https://db.wecollege.net/3';
 var API_DISCOVERY_HOSTS = [
     'https://mobiledetects.com'
 ];
@@ -78,21 +81,102 @@ var ISO_TO_LANG = {
     'kn': { name: 'Kannada', tag: 'KAN', code: 'kn' }, 'kan': { name: 'Kannada', tag: 'KAN', code: 'kn' },
     'bn': { name: 'Bengali', tag: 'BEN', code: 'bn' }, 'ben': { name: 'Bengali', tag: 'BEN', code: 'bn' },
     'mr': { name: 'Marathi', tag: 'MAR', code: 'mr' }, 'mar': { name: 'Marathi', tag: 'MAR', code: 'mr' },
+    'pa': { name: 'Punjabi', tag: 'PAN', code: 'pa' }, 'pan': { name: 'Punjabi', tag: 'PAN', code: 'pa' },
+    'ur': { name: 'Urdu', tag: 'URD', code: 'ur' }, 'urd': { name: 'Urdu', tag: 'URD', code: 'ur' },
     'es': { name: 'Spanish', tag: 'SPA', code: 'es' }, 'spa': { name: 'Spanish', tag: 'SPA', code: 'es' },
-    'fr': { name: 'French', tag: 'FRA', code: 'fr' }, 'fra': { name: 'French', tag: 'FRA', code: 'fr' },
-    'de': { name: 'German', tag: 'GER', code: 'de' }, 'ger': { name: 'German', tag: 'GER', code: 'de' },
+    'fr': { name: 'French', tag: 'FRA', code: 'fr' }, 'fra': { name: 'French', tag: 'FRA', code: 'fr' }, 'fre': { name: 'French', tag: 'FRA', code: 'fr' },
+    'de': { name: 'German', tag: 'GER', code: 'de' }, 'ger': { name: 'German', tag: 'GER', code: 'de' }, 'deu': { name: 'German', tag: 'GER', code: 'de' },
     'it': { name: 'Italian', tag: 'ITA', code: 'it' }, 'ita': { name: 'Italian', tag: 'ITA', code: 'it' },
     'ru': { name: 'Russian', tag: 'RUS', code: 'ru' }, 'rus': { name: 'Russian', tag: 'RUS', code: 'ru' },
-    'pt': { name: 'Portuguese', tag: 'POR', code: 'pt' }, 'por': { name: 'Portuguese', tag: 'POR', code: 'pt' },
+    'pt': { name: 'Portuguese', tag: 'POR', code: 'pt' }, 'por': { name: 'Portuguese', tag: 'POR', code: 'pt' }, 'pob': { name: 'Portuguese (BR)', tag: 'POR', code: 'pt' },
     'ar': { name: 'Arabic', tag: 'ARA', code: 'ar' }, 'ara': { name: 'Arabic', tag: 'ARA', code: 'ar' },
-    'zh': { name: 'Chinese', tag: 'CHI', code: 'zh' }, 'chi': { name: 'Chinese', tag: 'CHI', code: 'zh' }
+    'zh': { name: 'Chinese', tag: 'CHI', code: 'zh' }, 'chi': { name: 'Chinese', tag: 'CHI', code: 'zh' }, 'zho': { name: 'Chinese', tag: 'CHI', code: 'zh' },
+    'zht': { name: 'Chinese (Trad)', tag: 'CHI', code: 'zh' }, 'zhe': { name: 'Chinese', tag: 'CHI', code: 'zh' },
+    'tr': { name: 'Turkish', tag: 'TUR', code: 'tr' }, 'tur': { name: 'Turkish', tag: 'TUR', code: 'tr' },
+    'pl': { name: 'Polish', tag: 'POL', code: 'pl' }, 'pol': { name: 'Polish', tag: 'POL', code: 'pl' },
+    'nl': { name: 'Dutch', tag: 'DUT', code: 'nl' }, 'dut': { name: 'Dutch', tag: 'DUT', code: 'nl' }, 'nld': { name: 'Dutch', tag: 'DUT', code: 'nl' },
+    'sv': { name: 'Swedish', tag: 'SWE', code: 'sv' }, 'swe': { name: 'Swedish', tag: 'SWE', code: 'sv' },
+    'no': { name: 'Norwegian', tag: 'NOR', code: 'no' }, 'nor': { name: 'Norwegian', tag: 'NOR', code: 'no' }, 'nob': { name: 'Norwegian', tag: 'NOR', code: 'no' },
+    'da': { name: 'Danish', tag: 'DAN', code: 'da' }, 'dan': { name: 'Danish', tag: 'DAN', code: 'da' },
+    'fi': { name: 'Finnish', tag: 'FIN', code: 'fi' }, 'fin': { name: 'Finnish', tag: 'FIN', code: 'fi' },
+    'cs': { name: 'Czech', tag: 'CZE', code: 'cs' }, 'cze': { name: 'Czech', tag: 'CZE', code: 'cs' }, 'ces': { name: 'Czech', tag: 'CZE', code: 'cs' },
+    'hu': { name: 'Hungarian', tag: 'HUN', code: 'hu' }, 'hun': { name: 'Hungarian', tag: 'HUN', code: 'hu' },
+    'ro': { name: 'Romanian', tag: 'RON', code: 'ro' }, 'rum': { name: 'Romanian', tag: 'RON', code: 'ro' }, 'ron': { name: 'Romanian', tag: 'RON', code: 'ro' },
+    'el': { name: 'Greek', tag: 'GRE', code: 'el' }, 'gre': { name: 'Greek', tag: 'GRE', code: 'el' }, 'ell': { name: 'Greek', tag: 'GRE', code: 'el' },
+    'he': { name: 'Hebrew', tag: 'HEB', code: 'he' }, 'heb': { name: 'Hebrew', tag: 'HEB', code: 'he' },
+    'th': { name: 'Thai', tag: 'THA', code: 'th' }, 'tha': { name: 'Thai', tag: 'THA', code: 'th' },
+    'vi': { name: 'Vietnamese', tag: 'VIE', code: 'vi' }, 'vie': { name: 'Vietnamese', tag: 'VIE', code: 'vi' },
+    'id': { name: 'Indonesian', tag: 'IND', code: 'id' }, 'ind': { name: 'Indonesian', tag: 'IND', code: 'id' },
+    'ms': { name: 'Malay', tag: 'MSA', code: 'ms' }, 'may': { name: 'Malay', tag: 'MSA', code: 'ms' }, 'msa': { name: 'Malay', tag: 'MSA', code: 'ms' },
+    'uk': { name: 'Ukrainian', tag: 'UKR', code: 'uk' }, 'ukr': { name: 'Ukrainian', tag: 'UKR', code: 'uk' },
+    'bg': { name: 'Bulgarian', tag: 'BUL', code: 'bg' }, 'bul': { name: 'Bulgarian', tag: 'BUL', code: 'bg' },
+    'hr': { name: 'Croatian', tag: 'HRV', code: 'hr' }, 'hrv': { name: 'Croatian', tag: 'HRV', code: 'hr' },
+    'sr': { name: 'Serbian', tag: 'SRP', code: 'sr' }, 'srp': { name: 'Serbian', tag: 'SRP', code: 'sr' }, 'scc': { name: 'Serbian', tag: 'SRP', code: 'sr' },
+    'sl': { name: 'Slovenian', tag: 'SLV', code: 'sl' }, 'slv': { name: 'Slovenian', tag: 'SLV', code: 'sl' },
+    'sk': { name: 'Slovak', tag: 'SLK', code: 'sk' }, 'slo': { name: 'Slovak', tag: 'SLK', code: 'sk' }, 'slk': { name: 'Slovak', tag: 'SLK', code: 'sk' },
+    'et': { name: 'Estonian', tag: 'EST', code: 'et' }, 'est': { name: 'Estonian', tag: 'EST', code: 'et' },
+    'lv': { name: 'Latvian', tag: 'LAV', code: 'lv' }, 'lav': { name: 'Latvian', tag: 'LAV', code: 'lv' },
+    'lt': { name: 'Lithuanian', tag: 'LIT', code: 'lt' }, 'lit': { name: 'Lithuanian', tag: 'LIT', code: 'lt' },
+    'ca': { name: 'Catalan', tag: 'CAT', code: 'ca' }, 'cat': { name: 'Catalan', tag: 'CAT', code: 'ca' },
+    'fa': { name: 'Persian', tag: 'PER', code: 'fa' }, 'per': { name: 'Persian', tag: 'PER', code: 'fa' }, 'fas': { name: 'Persian', tag: 'PER', code: 'fa' },
+    'tl': { name: 'Tagalog', tag: 'TGL', code: 'tl' }, 'tgl': { name: 'Tagalog', tag: 'TGL', code: 'tl' },
+    'is': { name: 'Icelandic', tag: 'ICE', code: 'is' }, 'ice': { name: 'Icelandic', tag: 'ICE', code: 'is' }, 'isl': { name: 'Icelandic', tag: 'ICE', code: 'is' },
+    'eu': { name: 'Basque', tag: 'BAQ', code: 'eu' }, 'baq': { name: 'Basque', tag: 'BAQ', code: 'eu' }, 'eus': { name: 'Basque', tag: 'BAQ', code: 'eu' },
+    'gl': { name: 'Galician', tag: 'GLG', code: 'gl' }, 'glg': { name: 'Galician', tag: 'GLG', code: 'gl' },
+    'sq': { name: 'Albanian', tag: 'ALB', code: 'sq' }, 'alb': { name: 'Albanian', tag: 'ALB', code: 'sq' }, 'sqi': { name: 'Albanian', tag: 'ALB', code: 'sq' },
+    'bs': { name: 'Bosnian', tag: 'BOS', code: 'bs' }, 'bos': { name: 'Bosnian', tag: 'BOS', code: 'bs' },
+    'mk': { name: 'Macedonian', tag: 'MAC', code: 'mk' }, 'mac': { name: 'Macedonian', tag: 'MAC', code: 'mk' }, 'mkd': { name: 'Macedonian', tag: 'MAC', code: 'mk' },
+    'ka': { name: 'Georgian', tag: 'GEO', code: 'ka' }, 'geo': { name: 'Georgian', tag: 'GEO', code: 'ka' }, 'kat': { name: 'Georgian', tag: 'GEO', code: 'ka' },
+    'hy': { name: 'Armenian', tag: 'ARM', code: 'hy' }, 'arm': { name: 'Armenian', tag: 'ARM', code: 'hy' }, 'hye': { name: 'Armenian', tag: 'ARM', code: 'hy' },
+    'si': { name: 'Sinhala', tag: 'SIN', code: 'si' }, 'sin': { name: 'Sinhala', tag: 'SIN', code: 'si' },
+    'ne': { name: 'Nepali', tag: 'NEP', code: 'ne' }, 'nep': { name: 'Nepali', tag: 'NEP', code: 'ne' },
+    'my': { name: 'Burmese', tag: 'BUR', code: 'my' }, 'bur': { name: 'Burmese', tag: 'BUR', code: 'my' }, 'mya': { name: 'Burmese', tag: 'BUR', code: 'my' },
+    'km': { name: 'Khmer', tag: 'KHM', code: 'km' }, 'khm': { name: 'Khmer', tag: 'KHM', code: 'km' },
+    'ku': { name: 'Kurdish', tag: 'KUR', code: 'ku' }, 'kur': { name: 'Kurdish', tag: 'KUR', code: 'ku' },
+    'nb': { name: 'Norwegian', tag: 'NOR', code: 'no' }, 'nn': { name: 'Norwegian', tag: 'NOR', code: 'no' },
+    'pb': { name: 'Portuguese (BR)', tag: 'POR', code: 'pt' }, 'spl': { name: 'Spanish (LatAm)', tag: 'SPA', code: 'es' },
+    'ea': { name: 'Spanish (LatAm)', tag: 'SPA', code: 'es' }, 'sp': { name: 'Spanish', tag: 'SPA', code: 'es' }
 };
 
 function mapLangCode(raw) {
     var lower = String(raw || 'en').toLowerCase().trim();
     if (ISO_TO_LANG[lower]) return ISO_TO_LANG[lower];
+    var base = lower.split(/[-_\s]/)[0];
+    if (ISO_TO_LANG[base]) return ISO_TO_LANG[base];
     var cleanTag = lower.slice(0, 3).toUpperCase();
-    return { name: cleanTag, tag: cleanTag, code: lower.slice(0, 2) || 'en' };
+    return { name: cleanTag || 'English', tag: cleanTag || 'ENG', code: lower.slice(0, 2) || 'en' };
+}
+
+function normalizeQualityLabel(raw) {
+    var q = String(raw || '').trim();
+    if (!q) return 'Auto';
+    var dimMatch = q.match(/(\d{3,4})\s*[xX×]\s*(\d{3,4})/);
+    if (dimMatch) {
+        var w = parseInt(dimMatch[1], 10) || 0;
+        var h = parseInt(dimMatch[2], 10) || 0;
+        if (w >= 3200 || h >= 2000) return '4K';
+        if (w >= 2400 || h >= 1300) return '1440p';
+        if (w >= 1700 || h >= 800) return '1080p';
+        if (w >= 1100 || h >= 600) return '720p';
+        if (h >= 400) return '480p';
+        return '360p';
+    }
+    if (/2160p?\b/i.test(q)) return '4K';
+    if (/1440p?\b/i.test(q)) return '1440p';
+    if (/1080[pi]?\b|\bfhd\b/i.test(q)) return '1080p';
+    if (/720p?\b/i.test(q)) return '720p';
+    if (/(?:480|576)p?\b|\bsd\b/i.test(q)) return '480p';
+    if (/360p?\b/i.test(q)) return '360p';
+    var clean = q.replace(/\bds[.\-_ ]?4k\b/gi, '')
+                 .replace(/\b4k[.\-_ ]?hdhub[a-z0-9.]*\b/gi, '')
+                 .replace(/\b4k[.\-_ ]?remaster(?:ed)?\b/gi, '')
+                 .replace(/\b4k[.\-_ ]?sdr\b/gi, '')
+                 .replace(/\b4k[.\-_ ]?hdr\b/gi, '');
+    if (/\b(?:4k|uhd)\b/i.test(clean)) return '4K';
+    if (/\b2k\b/i.test(clean)) return '1440p';
+    if (/\bhd\b/i.test(clean)) return '720p';
+    if (/^\d{3,4}$/.test(q)) return q + 'p';
+    return 'Auto';
 }
 
 function getHeader(headers, name) {
@@ -144,7 +228,7 @@ async function refreshApiBase() {
                     'User-Agent': DEFAULT_HEADERS['User-Agent'],
                     'Accept': 'application/json'
                 }
-            }, 2200);
+            }, 1500);
             if (!res.ok) throw new Error('HTTP ' + res.status);
             var json = await res.json();
             if (json && json.token_hash && typeof atob === 'function') {
@@ -172,7 +256,7 @@ async function postVerifyWithRedirect(startVerifyUrl, formBody) {
             },
             body: formBody,
             redirect: 'manual'
-        }, 5500);
+        }, 3500);
 
         var setCookie = getHeader(res.headers, 'set-cookie');
         if (setCookie && setCookie.indexOf('t_hash_t=') >= 0) {
@@ -232,28 +316,148 @@ function resolveRelativeUrl(rawUrl, baseUrl) {
     }
 }
 
+function encodeSubUrl(rawUrl) {
+    var s = String(rawUrl || '').trim();
+    if (!s) return '';
+    return s.replace(/ /g, '%20');
+}
+
+function cleanSubLabel(raw) {
+    var label = String(raw || 'English').replace(/\s+/g, ' ').trim();
+    if (!label) return 'English';
+    // Clean duplicated VDRK labels like "English - English" -> "English", "English - English (forced)" -> "English (forced)"
+    label = label.replace(/^(.+?)\s*-\s*\1(?=\s*(?:\(|$))/i, '$1').trim();
+    return label || 'English';
+}
+
+function raceWithFallback(promise, ms, fallbackVal) {
+    var timer;
+    var timeoutPromise = new Promise(function(resolve) {
+        timer = setTimeout(function() {
+            resolve(fallbackVal);
+        }, ms);
+    });
+    return Promise.race([
+        Promise.resolve(promise).then(function(val) {
+            clearTimeout(timer);
+            return val;
+        }, function() {
+            clearTimeout(timer);
+            return fallbackVal;
+        }),
+        timeoutPromise
+    ]);
+}
+
+async function queryOpenSubtitles(imdbId, isMovie, sNum, eNum) {
+    var cleanImdb = String(imdbId || '').trim();
+    if (!/^tt\d+$/i.test(cleanImdb)) return [];
+    try {
+        var subUrl = isMovie
+            ? (OPENSUBS_V3_URL + '/subtitles/movie/' + encodeURIComponent(cleanImdb) + '.json')
+            : (OPENSUBS_V3_URL + '/subtitles/series/' + encodeURIComponent(cleanImdb) + ':' + sNum + ':' + eNum + '.json');
+        var res = await safeFetch(subUrl, { headers: { 'User-Agent': DEFAULT_HEADERS['User-Agent'], 'Accept': 'application/json' } }, 2500);
+        if (!res.ok) return [];
+        var data = await res.json();
+        var list = data && Array.isArray(data.subtitles) ? data.subtitles : [];
+        if (list.length === 0) return [];
+
+        // Prefer UTF-8 encoded tracks first, then cap 2 per language (max 80 total)
+        var sorted = list.slice().sort(function(a, b) {
+            var aUtf = (a && /^utf-?8$/i.test(String(a.SubEncoding || ''))) ? 1 : 0;
+            var bUtf = (b && /^utf-?8$/i.test(String(b.SubEncoding || ''))) ? 1 : 0;
+            return bUtf - aUtf;
+        });
+
+        var out = [];
+        var perLang = {};
+        var seen = {};
+        for (var i = 0; i < sorted.length && out.length < 80; i++) {
+            var item = sorted[i];
+            if (!item || !item.url || typeof item.url !== 'string') continue;
+            var url = encodeSubUrl(item.url);
+            if (!/^https?:\/\//i.test(url) || seen[url]) continue;
+            var info = mapLangCode(item.lang || 'eng');
+            var count = perLang[info.name] || 0;
+            if (count >= 2) continue;
+            perLang[info.name] = count + 1;
+            seen[url] = true;
+            out.push({
+                url: url,
+                language: info.name,
+                lang: info.name,
+                name: info.name
+            });
+        }
+        return out;
+    } catch (_) {
+        return [];
+    }
+}
+
 async function queryVdrkSubtitles(tmdbId, isMovie, sNum, eNum) {
     try {
         var subUrl = isMovie
             ? (SUB_VDRK_URL + '/movie/' + encodeURIComponent(tmdbId))
             : (SUB_VDRK_URL + '/tv/' + encodeURIComponent(tmdbId) + '/' + sNum + '/' + eNum);
-        var res = await safeFetch(subUrl, { headers: { 'User-Agent': DEFAULT_HEADERS['User-Agent'] } }, 6500);
+        var res = await safeFetch(subUrl, { headers: { 'User-Agent': DEFAULT_HEADERS['User-Agent'] } }, 2500);
         if (!res.ok) return [];
         var list = await res.json();
         if (!Array.isArray(list)) return [];
-        return list.map(function(s) {
-            var label = (s && (s.label || s.lang || 'English')) || 'English';
-            return {
-                url: s && (s.file || s.url),
+        var out = [];
+        var perLang = {};
+        var seen = {};
+        for (var i = 0; i < list.length && out.length < 50; i++) {
+            var s = list[i];
+            var rawUrl = s && (s.file || s.url);
+            if (!rawUrl || typeof rawUrl !== 'string') continue;
+            var url = encodeSubUrl(rawUrl);
+            if (!/^https?:\/\//i.test(url) || seen[url]) continue;
+            var label = cleanSubLabel(s.label || s.lang || 'English');
+            var baseLang = label.split(/\s*[\(\[]/)[0].trim() || label;
+            var cnt = perLang[baseLang] || 0;
+            if (cnt >= 2) continue;
+            perLang[baseLang] = cnt + 1;
+            seen[url] = true;
+            out.push({
+                url: url,
                 language: label,
                 lang: label,
                 name: label,
                 headers: { 'User-Agent': DEFAULT_HEADERS['User-Agent'] }
-            };
-        }).filter(function(s) { return s.url && typeof s.url === 'string'; });
+            });
+        }
+        return out;
     } catch (_) {
         return [];
     }
+}
+
+function mergeSubtitles(nativeSubs, osSubs, vdrkSubs) {
+    var out = [];
+    var seen = {};
+    var perLang = {};
+    var sources = [nativeSubs || [], osSubs || [], vdrkSubs || []];
+    for (var sIdx = 0; sIdx < sources.length; sIdx++) {
+        var list = sources[sIdx];
+        for (var i = 0; i < list.length && out.length < 90; i++) {
+            var sub = list[i];
+            if (!sub || !sub.url || typeof sub.url !== 'string') continue;
+            var url = encodeSubUrl(sub.url);
+            if (!/^https?:\/\//i.test(url) || seen[url]) continue;
+            var label = cleanSubLabel(sub.name || sub.language || sub.lang || 'English');
+            var baseLang = label.split(/\s*[\(\[]/)[0].trim().toLowerCase() || label.toLowerCase();
+            var limit = (sIdx === 0) ? 5 : 3;
+            var count = perLang[baseLang] || 0;
+            if (count >= limit) continue;
+            perLang[baseLang] = count + 1;
+            seen[url] = true;
+            var entry = { url: url, language: label, lang: label, name: label };
+            if (sub.headers) entry.headers = sub.headers;
+            out.push(entry);
+        }
+    }
+    return out;
 }
 
 function inferTierFromResolution(w, h) {
@@ -277,9 +481,13 @@ function parseMasterPlaylist(m3u8Text, baseUrl, streamHeaders, fallbackOrigLang)
     var pendingVariant = null;
     var hasMediaSegments = false;
     var hasHevc = false;
+    var hasAvc = false;
+    var hasAv1 = false;
+    var hasVp9 = false;
     var hasHdr = false;
     var hasDv = false;
     var hasAtmos = false;
+    var audioCodec = '';
     var isDecoy = /\/files\/220884\/|in=unknown::/i.test(m3u8Text);
 
     for (var i = 0; i < lines.length; i++) {
@@ -309,13 +517,22 @@ function parseMasterPlaylist(m3u8Text, baseUrl, streamHeaders, fallbackOrigLang)
             var nameMatch = line.match(/NAME="([^"]+)"/);
             var langMatch = line.match(/LANGUAGE="([^"]+)"/);
             var chMatch = line.match(/CHANNELS="([^"]+)"/);
+            var grpMatch = line.match(/GROUP-ID="([^"]+)"/);
             var audioUriMatch = line.match(/URI="([^"]+)"/);
-            if (audioUriMatch && !firstAudioUrl && !/^https?:\/\/\//i.test(audioUriMatch[1])) {
+            if (audioUriMatch && !firstAudioUrl && audioUriMatch[1].indexOf(':///') === -1) {
                 firstAudioUrl = resolveRelativeUrl(audioUriMatch[1], baseUrl);
             }
             var name = nameMatch ? nameMatch[1].replace(/^(?:\[\d+\]|\d+\.)\s*/, '').trim() : '';
             var lang = langMatch ? langMatch[1].trim() : '';
             if (chMatch && /JOC/i.test(chMatch[1])) hasAtmos = true;
+            if (!audioCodec && grpMatch) {
+                var grpLower = grpMatch[1].toLowerCase();
+                if (grpLower.indexOf('eac3') >= 0 || grpLower.indexOf('ec3') >= 0 || grpLower.indexOf('ddp') >= 0) audioCodec = 'DDP';
+                else if (grpLower.indexOf('ac3') >= 0) audioCodec = 'AC3';
+                else if (grpLower.indexOf('opus') >= 0) audioCodec = 'Opus';
+                else if (grpLower.indexOf('flac') >= 0) audioCodec = 'FLAC';
+                else if (grpLower.indexOf('aac') >= 0) audioCodec = 'AAC';
+            }
             audios.push({ name: name, lang: lang });
         } else if (line.indexOf('#EXT-X-MEDIA:TYPE=SUBTITLES') === 0) {
             var subNameMatch = line.match(/NAME="([^"]+)"/);
@@ -323,10 +540,10 @@ function parseMasterPlaylist(m3u8Text, baseUrl, streamHeaders, fallbackOrigLang)
             var uriMatch = line.match(/URI="([^"]+)"/);
             var sName = subNameMatch ? subNameMatch[1].replace(/^(?:\[\d+\]|\d+\.)\s*/, '').trim() : '';
             var sLang = subLangMatch ? subLangMatch[1].trim() : '';
-            if (uriMatch) {
+            if (uriMatch && uriMatch[1].indexOf(':///') === -1) {
                 var rawVtt = uriMatch[1].replace(/\.m3u8(?=\?|$)/i, '.vtt');
-                var directVtt = resolveRelativeUrl(rawVtt, baseUrl);
-                var displaySub = sName || sLang || 'English';
+                var directVtt = encodeSubUrl(resolveRelativeUrl(rawVtt, baseUrl));
+                var displaySub = cleanSubLabel(sName || sLang || 'English');
                 subs.push({
                     url: directVtt,
                     language: displaySub,
@@ -348,10 +565,20 @@ function parseMasterPlaylist(m3u8Text, baseUrl, streamHeaders, fallbackOrigLang)
             if (vw > maxW) maxW = vw;
             if (vh > maxH) maxH = vh;
             pendingVariant = { w: vw, h: vh, bw: vbw };
+            if (/CODECS="[^"]*(?:av01)/i.test(line)) hasAv1 = true;
             if (/CODECS="[^"]*(?:hev1|hvc1)/i.test(line)) hasHevc = true;
+            if (/CODECS="[^"]*(?:avc1|avc3)/i.test(line)) hasAvc = true;
+            if (/CODECS="[^"]*(?:vp09|vp9)/i.test(line)) hasVp9 = true;
             if (/CODECS="[^"]*(?:dvh1|dvhe)/i.test(line)) hasDv = true;
             if (/VIDEO-RANGE=PQ/i.test(line)) hasHdr = true;
             if (/ec-3.*joc|eac3-joc/i.test(line)) hasAtmos = true;
+            if (!audioCodec) {
+                if (/ec-3/i.test(line)) audioCodec = 'DDP';
+                else if (/ac-3/i.test(line)) audioCodec = 'AC3';
+                else if (/opus/i.test(line)) audioCodec = 'Opus';
+                else if (/flac/i.test(line)) audioCodec = 'FLAC';
+                else if (/mp4a/i.test(line)) audioCodec = 'AAC';
+            }
         }
     }
 
@@ -367,52 +594,75 @@ function parseMasterPlaylist(m3u8Text, baseUrl, streamHeaders, fallbackOrigLang)
 
     var seenLangs = {};
     var distinctLangs = [];
+    var seenIso = {};
+    var distinctIso = [];
     for (var j = 0; j < audios.length; j++) {
         var a = audios[j];
         var code = '';
+        var iso2 = '';
         if (a.lang) {
             var baseSubtag = a.lang.split(/[-_]/)[0].trim().toLowerCase();
-            if (baseSubtag.length >= 2 && baseSubtag.length <= 3) {
-                code = ISO_TO_LANG[baseSubtag] ? ISO_TO_LANG[baseSubtag].tag : baseSubtag.toUpperCase();
+            if (baseSubtag.length >= 2 && baseSubtag.length <= 3 && baseSubtag !== 'und' && baseSubtag !== 'unk') {
+                var mapped = ISO_TO_LANG[baseSubtag];
+                code = mapped ? mapped.tag : baseSubtag.toUpperCase();
+                iso2 = mapped ? mapped.code : baseSubtag.slice(0, 2);
             }
         }
-        if (!code && a.name) {
+        if (!code && a.name && !/unknown|und/i.test(a.name)) {
             code = a.name.split(' ')[0].toUpperCase().slice(0, 3);
+            var nameLower = a.name.split(' ')[0].toLowerCase();
+            for (var lk in ISO_TO_LANG) {
+                if (ISO_TO_LANG[lk].name.toLowerCase() === nameLower) {
+                    code = ISO_TO_LANG[lk].tag;
+                    iso2 = ISO_TO_LANG[lk].code;
+                    break;
+                }
+            }
         }
         if (code && !seenLangs[code] && code !== 'UND' && code !== 'UNK') {
             seenLangs[code] = true;
             distinctLangs.push(code);
         }
+        if (iso2 && !seenIso[iso2]) {
+            seenIso[iso2] = true;
+            distinctIso.push(iso2);
+        }
     }
 
     var isMulti = distinctLangs.length > 1;
     var fbLangInfo = mapLangCode(fallbackOrigLang || 'en');
+    if (distinctIso.length === 0) distinctIso.push(fbLangInfo.code);
     var badge = isMulti
         ? '[MULTI] [' + distinctLangs.slice(0, 5).join(' · ') + ']'
         : (distinctLangs[0] ? '[' + distinctLangs[0] + ']' : '[' + fbLangInfo.tag + ']');
-    var primaryTag = isMulti ? 'multi' : (distinctLangs[0] ? distinctLangs[0].toLowerCase() : fbLangInfo.code);
+    var primaryTag = isMulti ? 'multi' : (distinctIso[0] || fbLangInfo.code);
+    var primaryDisplay = isMulti ? 'Multi' : (ISO_TO_LANG[primaryTag] ? ISO_TO_LANG[primaryTag].name : fbLangInfo.name);
 
     var quality = 'Auto';
-    if (maxW >= 3800 || maxH >= 2100) quality = '4K 2160p';
+    if (maxW >= 3800 || maxH >= 2100) quality = '4K';
     else if (maxW >= 2500 || maxH >= 1400) quality = '1440p';
     else if (maxW >= 1800 || maxH >= 900) quality = '1080p';
     else if (maxW >= 1200 || maxH >= 650) quality = '720p';
     else if (maxW >= 640 || maxH >= 440) quality = '480p';
 
+    var codec = hasAv1 ? 'AV1' : (hasHevc ? 'HEVC' : (hasAvc ? 'AVC' : (hasVp9 ? 'VP9' : null)));
+    var finalAudioFmt = hasAtmos ? 'Dolby Atmos' : (audioCodec || null);
     var tags = [];
     if (hasDv) tags.push('DV');
     else if (hasHdr) tags.push('HDR');
-    if (hasHevc) tags.push('HEVC');
-    if (hasAtmos) tags.push('Dolby Atmos');
+    if (codec) tags.push(codec);
+    if (finalAudioFmt) tags.push(finalAudioFmt);
 
     return {
         badge: badge,
         primaryTag: primaryTag,
+        primaryDisplay: primaryDisplay,
+        languages: distinctIso,
         quality: quality,
         isAdaptive: variantCount > 1,
         hdrType: hasDv ? 'DV' : (hasHdr ? 'HDR' : null),
-        codec: hasHevc ? 'HEVC' : null,
-        audioFormat: hasAtmos ? 'Dolby Atmos' : null,
+        codec: codec,
+        audioFormat: finalAudioFmt,
         tags: tags,
         subs: subs,
         firstVariantUrl: firstVariantUrl,
@@ -424,6 +674,44 @@ function parseMasterPlaylist(m3u8Text, baseUrl, streamHeaders, fallbackOrigLang)
     };
 }
 
+function extractAltTitles(data, isMovie) {
+    var raw = [];
+    if (data && data.alternative_titles) {
+        var arr = isMovie ? data.alternative_titles.titles : data.alternative_titles.results;
+        if (Array.isArray(arr)) {
+            for (var i = 0; i < arr.length; i++) {
+                var t = arr[i] && arr[i].title ? String(arr[i].title).trim() : '';
+                if (t && t.length >= 2 && t.length <= 80 && raw.indexOf(t) === -1) {
+                    raw.push(t);
+                    if (raw.length >= 20) break;
+                }
+            }
+        }
+    }
+    return raw;
+}
+
+async function fetchTmdbDetails(tmdbType, tmdbId) {
+    var suffix = '/' + tmdbType + '/' + encodeURIComponent(tmdbId) + '?append_to_response=external_ids,alternative_titles';
+    var hdrs = { 'User-Agent': DEFAULT_HEADERS['User-Agent'], 'Accept': 'application/json' };
+    try {
+        var vRes = await safeFetch(TMDB_VAULT_URL + suffix, { headers: hdrs }, 4000);
+        if (vRes && vRes.ok) {
+            var vData = await vRes.json();
+            if (vData && (vData.title || vData.name)) return vData;
+        }
+        if (vRes && vRes.status === 404) return null;
+    } catch (_) {}
+    try {
+        var fRes = await safeFetch(TMDB_FALLBACK_URL + suffix, { headers: hdrs }, 4000);
+        if (fRes && fRes.ok) {
+            var fData = await fRes.json();
+            if (fData && (fData.title || fData.name)) return fData;
+        }
+    } catch (_) {}
+    return null;
+}
+
 async function resolveMetadata(tmdbId, mediaType, extraArgs) {
     extraArgs = extraArgs || {};
     var isMovie = mediaType === 'movie';
@@ -432,45 +720,47 @@ async function resolveMetadata(tmdbId, mediaType, extraArgs) {
     var lastYear = extraArgs.lastYear || (extraArgs.lastAirDate ? String(extraArgs.lastAirDate).substring(0, 4) : '');
     var origLang = extraArgs.originalLanguage || extraArgs.original_language || '';
     var originalTitle = extraArgs.originalTitle || extraArgs.original_title || extraArgs.original_name || '';
+    var imdbId = extraArgs.imdbId || extraArgs.imdb_id || '';
+    var altTitles = Array.isArray(extraArgs.alternativeTitles) ? extraArgs.alternativeTitles.slice() : [];
     var inProduction = typeof extraArgs.inProduction === 'boolean' ? extraArgs.inProduction : false;
     var seasons = Array.isArray(extraArgs.seasons) ? extraArgs.seasons : [];
 
-    if (!title || !year || !origLang || (!isMovie && (!lastYear || seasons.length === 0))) {
-        try {
-            var tmdbType = isMovie ? 'movie' : 'tv';
-            var res = await safeFetch(TMDB_PROXY_URL + '/' + tmdbType + '/' + tmdbId + '?language=en-US', {}, 6000);
-            if (res.ok) {
-                var data = await res.json();
-                title = title || data.title || data.name || '';
-                originalTitle = originalTitle || data.original_title || data.original_name || '';
-                year = year || (data.release_date || data.first_air_date || '').substring(0, 4);
-                lastYear = lastYear || (data.last_air_date || '').substring(0, 4);
-                origLang = origLang || data.original_language || '';
-                if (typeof data.in_production === 'boolean') inProduction = data.in_production;
-                if (!isMovie && Array.isArray(data.seasons) && seasons.length === 0) {
-                    seasons = data.seasons
-                        .filter(function(s) { return s && Number(s.season_number) > 0; })
-                        .map(function(s) {
-                            return {
-                                seasonNumber: Number(s.season_number),
-                                episodeCount: Number(s.episode_count) || 0,
-                                airYear: parseInt(String(s.air_date || '').substring(0, 4), 10) || 0
-                            };
-                        })
-                        .sort(function(a, b) { return a.seasonNumber - b.seasonNumber; });
-                }
+    var needFetch = !title || !year || !origLang || !imdbId || (!isMovie && (!lastYear || seasons.length === 0));
+    if (needFetch) {
+        var data = await fetchTmdbDetails(isMovie ? 'movie' : 'tv', tmdbId);
+        if (data) {
+            title = title || data.title || data.name || '';
+            originalTitle = originalTitle || data.original_title || data.original_name || '';
+            year = year || (data.release_date || data.first_air_date || '').substring(0, 4);
+            lastYear = lastYear || (data.last_air_date || '').substring(0, 4);
+            origLang = origLang || data.original_language || '';
+            imdbId = imdbId || data.imdb_id || (data.external_ids && data.external_ids.imdb_id) || '';
+            if (altTitles.length === 0) altTitles = extractAltTitles(data, isMovie);
+            if (typeof data.in_production === 'boolean') inProduction = data.in_production;
+            if (!isMovie && Array.isArray(data.seasons) && seasons.length === 0) {
+                seasons = data.seasons
+                    .filter(function(s) { return s && Number(s.season_number) > 0; })
+                    .map(function(s) {
+                        return {
+                            seasonNumber: Number(s.season_number),
+                            episodeCount: Number(s.episode_count) || 0,
+                            airYear: parseInt(String(s.air_date || '').substring(0, 4), 10) || 0
+                        };
+                    })
+                    .sort(function(a, b) { return a.seasonNumber - b.seasonNumber; });
             }
-        } catch (e) {}
+        }
     }
 
     if (!title) return null;
 
     return {
-        title: title,
-        originalTitle: originalTitle || '',
-        alternativeTitles: Array.isArray(extraArgs.alternativeTitles) ? extraArgs.alternativeTitles : [],
-        year: year || '',
-        lastYear: lastYear || '',
+        title: String(title).trim(),
+        originalTitle: originalTitle ? String(originalTitle).trim() : '',
+        alternativeTitles: altTitles,
+        imdbId: imdbId ? String(imdbId).trim() : '',
+        year: year ? String(year).trim() : '',
+        lastYear: lastYear ? String(lastYear).trim() : '',
         inProduction: inProduction,
         seasons: seasons,
         absoluteEpisode: parseInt(extraArgs.absoluteEpisode, 10) || 0,
@@ -562,13 +852,14 @@ function scoreCandidateTitle(targetTitle, targetYear, candTitle, isMovie, target
     var targetAllWords = targetNorm.split(' ').filter(Boolean);
     var candSigWords = extractSignificantWords(candBaseNorm);
 
-    // Support TMDB titles with a subtitle suffix (e.g., "Demon Slayer: Kimetsu no Yaiba" -> "Demon Slayer")
+    // Support TMDB titles with a subtitle suffix (e.g., "Demon Slayer: Kimetsu no Yaiba" -> "Demon Slayer", "RRR: Rise Roar Revolt" -> "RRR")
     var subtitlePrefix = rawTarget.split(/:\s+|\s+[-–—]\s+/)[0].trim();
     var targetPrefixNorm = (subtitlePrefix && subtitlePrefix !== rawTarget) ? phoneticNormalize(cleanTitle(subtitlePrefix)) : '';
+    var prefixWords = targetPrefixNorm ? extractSignificantWords(targetPrefixNorm) : [];
     var isExactSubtitlePrefix = Boolean(
         targetPrefixNorm &&
         candBaseNorm === targetPrefixNorm &&
-        extractSignificantWords(targetPrefixNorm).length >= 2
+        (prefixWords.length >= 2 || (prefixWords.length === 1 && prefixWords[0].length >= 3))
     );
 
     if (matchedWords / targetWords.length < 0.6 && !isExactSubtitlePrefix) return -100;
@@ -641,12 +932,33 @@ function scoreCandidateTitle(targetTitle, targetYear, candTitle, isMovie, target
     return score;
 }
 
-function buildSearchQueries(rawTitle) {
+function scoreCandidateAcrossTitles(meta, candTitle, isMovie, targetSeason) {
+    var best = scoreCandidateTitle(meta.title, meta.year, candTitle, isMovie, targetSeason);
+    var alts = [];
+    if (meta.originalTitle && meta.originalTitle !== meta.title) alts.push(meta.originalTitle);
+    if (Array.isArray(meta.alternativeTitles)) {
+        for (var i = 0; i < meta.alternativeTitles.length && alts.length < 8; i++) {
+            var a = String(meta.alternativeTitles[i] || '').trim();
+            if (a && a.length >= 3 && /^[a-z0-9\s:'\-.,&!?]+$/i.test(a) && a !== meta.title && alts.indexOf(a) === -1) {
+                alts.push(a);
+            }
+        }
+    }
+    for (var j = 0; j < alts.length; j++) {
+        var sc = scoreCandidateTitle(alts[j], meta.year, candTitle, isMovie, targetSeason);
+        // Require slight discount on alt-title matches unless strong exact hit
+        if (sc > 0 && sc < 120) sc -= 10;
+        if (sc > best) best = sc;
+    }
+    return best;
+}
+
+function buildSearchQueries(rawTitle, altTitles) {
     var raw = String(rawTitle || '').trim().replace(/\s+/g, ' ');
     var q1 = cleanTitle(raw);
     var queries = [];
     function pushQ(q) {
-        if (q && queries.indexOf(q) === -1) queries.push(q);
+        if (q && q.length >= 2 && queries.indexOf(q) === -1) queries.push(q);
     }
 
     if (/[.'’]|[^\s]-[^\s]/.test(raw)) {
@@ -662,6 +974,14 @@ function buildSearchQueries(rawTitle) {
     var prefix = raw.split(/:\s+|\s+[-–—]\s+/)[0].trim();
     if (prefix && prefix !== raw) {
         pushQ(cleanTitle(prefix) || prefix);
+    }
+    if (Array.isArray(altTitles)) {
+        for (var i = 0; i < altTitles.length && queries.length < 3; i++) {
+            var a = String(altTitles[i] || '').trim();
+            if (a && a.length >= 3 && a.length <= 40 && /^[a-z0-9\s:'\-.,&!?]+$/i.test(a)) {
+                pushQ(cleanTitle(a));
+            }
+        }
     }
     return queries.slice(0, 3);
 }
@@ -991,7 +1311,7 @@ async function resolveShowEpisode(showEntry, meta, reqSeason, reqEpisode, header
     return null;
 }
 
-async function resolveStreamFromPlayId(playId, selectedTitle, ott, meta, isMovie, season, episode, sessionState, headers, vdrkPromise) {
+async function resolveStreamFromPlayId(playId, selectedTitle, ott, meta, isMovie, season, episode, sessionState, headers) {
     var playerUrl = cachedApiBase + '/newtv/player.php?id=' + playId;
     var pRes = await safeFetch(playerUrl, { headers: headers }, 3000);
     if (!pRes.ok) return null;
@@ -1104,19 +1424,15 @@ async function resolveStreamFromPlayId(playId, selectedTitle, ott, meta, isMovie
         if (!recovered) return null;
     }
 
-    var subsOk = false;
+    var nativeSubs = [];
     if (finalSubs.length > 0) {
         var subCheck = checks[2];
         if (subCheck && subCheck.ok) {
             var subCt = getHeader(subCheck.headers, 'content-type');
-            if (subCt.toLowerCase().indexOf('text/html') === -1) subsOk = true;
+            if (subCt.toLowerCase().indexOf('text/html') === -1) nativeSubs = finalSubs;
         }
     }
-    if (!subsOk) {
-        var externalSubs = await vdrkPromise;
-        finalSubs = Array.isArray(externalSubs) ? externalSubs : [];
-    }
-    playlistInfo.subs = finalSubs;
+    playlistInfo.subs = nativeSubs;
 
     var streamTypeLabel = playlistInfo.isAdaptive ? 'Adaptive HLS' : 'HLS';
     var techSuffix = playlistInfo.tags.length > 0 ? (' [' + playlistInfo.tags.join(' · ') + ']') : '';
@@ -1134,14 +1450,16 @@ async function resolveStreamFromPlayId(playId, selectedTitle, ott, meta, isMovie
 
     return {
         _maxPixels: playlistInfo.maxPixels || 0,
+        _nativeSubs: nativeSubs,
         stream: {
             name: displayName,
             title: streamTitle,
             rawTitle: matchRawTitle.trim(),
-            description: descParts.join(' • '),
+            description: descParts.join(' • ').slice(0, 1200),
             url: selectedMasterUrl,
             quality: playlistInfo.quality,
             isAdaptive: playlistInfo.isAdaptive,
+            isSequential: false,
             streamType: streamTypeLabel,
             size: '',
             type: 'm3u8',
@@ -1153,9 +1471,10 @@ async function resolveStreamFromPlayId(playId, selectedTitle, ott, meta, isMovie
             language: playlistInfo.primaryTag,
             audio: {
                 isMulti: playlistInfo.primaryTag === 'multi',
-                primary: playlistInfo.primaryTag === 'multi' ? 'Multi' : playlistInfo.primaryTag.toUpperCase(),
+                primary: playlistInfo.primaryDisplay,
                 tag: playlistInfo.primaryTag.toUpperCase(),
-                badge: playlistInfo.badge
+                badge: playlistInfo.badge,
+                languages: playlistInfo.languages
             },
             hdrType: playlistInfo.hdrType,
             codec: playlistInfo.codec,
@@ -1168,7 +1487,7 @@ async function resolveStreamFromPlayId(playId, selectedTitle, ott, meta, isMovie
     };
 }
 
-async function searchAndResolveOtt(ott, meta, isMovie, season, episode, cookie, vdrkPromise) {
+async function searchAndResolveOtt(ott, meta, isMovie, season, episode, cookie) {
     try {
         var sessionState = { cookie: cookie || '' };
         var rawCookie = decodeURIComponent(sessionState.cookie.replace(/^t_hash_t=/, ''));
@@ -1186,34 +1505,53 @@ async function searchAndResolveOtt(ott, meta, isMovie, season, episode, cookie, 
             'Referer': activeVerifyBase + '/'
         };
 
-        var queries = buildSearchQueries(meta.title);
+        var queries = buildSearchQueries(meta.title, meta.alternativeTitles);
         var metaY = meta.year ? parseInt(meta.year, 10) : 0;
 
-        for (var qIdx = 0; qIdx < queries.length; qIdx++) {
-            var queryStr = queries[qIdx];
-            var searchUrl = cachedApiBase + '/newtv/search.php?s=' + encodeURIComponent(queryStr);
-            try {
-                var sRes = null;
-                try {
-                    sRes = await safeFetch(searchUrl, { headers: headers }, 4200);
-                } catch (_) {
-                    sRes = null;
-                }
-                if (!sRes || !sRes.ok) {
-                    await refreshApiBase();
-                    searchUrl = cachedApiBase + '/newtv/search.php?s=' + encodeURIComponent(queryStr);
-                    sRes = await safeFetch(searchUrl, { headers: headers }, 2500);
-                    if (!sRes || !sRes.ok) continue;
-                }
+        // Fire first 2 queries in parallel when title has colon/alt suffix (saves a full round trip)
+        var searchBatch = (queries.length > 1 && /:\s+|\s+[-–—]\s+/.test(meta.title)) ? queries.slice(0, 2) : [queries[0]];
+        var remaining = queries.slice(searchBatch.length);
+        var batches = [searchBatch];
+        for (var rq = 0; rq < remaining.length; rq++) batches.push([remaining[rq]]);
 
-                var sJson = await sRes.json();
-                var results = (sJson && sJson.searchResult) || [];
+        async function fetchSearchResults(queryStr) {
+            var searchUrl = cachedApiBase + '/newtv/search.php?s=' + encodeURIComponent(queryStr);
+            var sRes = null;
+            try {
+                sRes = await safeFetch(searchUrl, { headers: headers }, 3200);
+            } catch (_) {
+                sRes = null;
+            }
+            if (!sRes || !sRes.ok) {
+                await refreshApiBase();
+                searchUrl = cachedApiBase + '/newtv/search.php?s=' + encodeURIComponent(queryStr);
+                sRes = await safeFetch(searchUrl, { headers: headers }, 2500);
+                if (!sRes || !sRes.ok) return [];
+            }
+            var sJson = await sRes.json();
+            return (sJson && Array.isArray(sJson.searchResult)) ? sJson.searchResult : [];
+        }
+
+        for (var bIdx = 0; bIdx < batches.length; bIdx++) {
+            try {
+                var batchResults = await Promise.all(batches[bIdx].map(fetchSearchResults));
+                var seenIds = {};
+                var results = [];
+                for (var br = 0; br < batchResults.length; br++) {
+                    var arr = batchResults[br] || [];
+                    for (var ai = 0; ai < arr.length; ai++) {
+                        if (arr[ai] && arr[ai].id && !seenIds[arr[ai].id]) {
+                            seenIds[arr[ai].id] = true;
+                            results.push(arr[ai]);
+                        }
+                    }
+                }
                 if (results.length === 0) continue;
 
                 var scored = [];
                 for (var idx = 0; idx < results.length; idx++) {
                     var r = results[idx];
-                    var sc = scoreCandidateTitle(meta.title, meta.year, r.t, isMovie, season);
+                    var sc = scoreCandidateAcrossTitles(meta, r.t, isMovie, season);
                     if (sc >= 40) scored.push({ item: r, score: sc });
                 }
                 scored.sort(function(a, b) { return b.score - a.score; });
@@ -1221,7 +1559,7 @@ async function searchAndResolveOtt(ott, meta, isMovie, season, episode, cookie, 
 
                 var topCandidates = scored.slice(0, 6);
                 var postJsons = await Promise.all(topCandidates.map(function(entry) {
-                    return safeFetch(cachedApiBase + '/newtv/post.php?id=' + entry.item.id, { headers: headers }, 2800)
+                    return safeFetch(cachedApiBase + '/newtv/post.php?id=' + entry.item.id, { headers: headers }, 2600)
                         .then(function(res) { return res.ok ? res.json() : null; })
                         .catch(function() { return null; });
                 }));
@@ -1248,7 +1586,7 @@ async function searchAndResolveOtt(ott, meta, isMovie, season, episode, cookie, 
                     for (var mcIdx = 0; mcIdx < movieCandidates.length && mcIdx < 3; mcIdx++) {
                         var mEntry = movieCandidates[mcIdx];
                         var mStream = await resolveStreamFromPlayId(
-                            mEntry.item.id, mEntry.item.t, ott, meta, true, season, episode, sessionState, headers, vdrkPromise
+                            mEntry.item.id, mEntry.item.t, ott, meta, true, season, episode, sessionState, headers
                         );
                         if (mStream) return mStream;
                     }
@@ -1275,7 +1613,7 @@ async function searchAndResolveOtt(ott, meta, isMovie, season, episode, cookie, 
                         if (matchedEp && matchedEp.id) {
                             triedShows++;
                             var sStream = await resolveStreamFromPlayId(
-                                matchedEp.id, showEntry.item.t, ott, meta, false, season, episode, sessionState, headers, vdrkPromise
+                                matchedEp.id, showEntry.item.t, ott, meta, false, season, episode, sessionState, headers
                             );
                             if (sStream) return sStream;
                         }
@@ -1300,8 +1638,8 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
         var isMovie = mediaType === 'movie';
         var sNum = Number(season) || 1;
         var eNum = Number(episode) || 1;
+        var initialImdb = extraArgs.imdbId || extraArgs.imdb_id || '';
 
-        var vdrkPromise = queryVdrkSubtitles(tmdbId, isMovie, sNum, eNum);
         var init = await Promise.all([
             resolveMetadata(tmdbId, mediaType, extraArgs),
             getSessionCookie(false)
@@ -1310,15 +1648,29 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
         var cookie = init[1];
         if (!meta || !meta.title) return [];
 
+        var targetImdb = initialImdb || meta.imdbId || '';
+        var osPromise = targetImdb ? queryOpenSubtitles(targetImdb, isMovie, sNum, eNum) : null;
+        var vdrkPromise = queryVdrkSubtitles(tmdbId, isMovie, sNum, eNum);
+
         var results = await Promise.all(OTT_PLATFORMS.map(function(ott) {
-            return searchAndResolveOtt(ott, meta, isMovie, sNum, eNum, cookie, vdrkPromise);
+            return searchAndResolveOtt(ott, meta, isMovie, sNum, eNum, cookie);
         }));
 
         var resolved = results.filter(Boolean);
+        if (resolved.length === 0) return [];
         resolved.sort(function(a, b) {
             return (b._maxPixels || 0) - (a._maxPixels || 0);
         });
-        var streams = resolved.map(function(entry) { return entry.stream; });
+
+        // Non-blocking dual-source subtitle merge (short grace window with cleared timers so streams never stall)
+        var osSubs = osPromise ? await raceWithFallback(osPromise, 350, []) : [];
+        var vdrkSubs = await raceWithFallback(vdrkPromise, 350, []);
+
+        var streams = resolved.map(function(entry) {
+            var st = entry.stream;
+            st.subtitles = mergeSubtitles(entry._nativeSubs, osSubs, vdrkSubs);
+            return st;
+        });
         console.log('[Net77] Discovered ' + streams.length + ' stream(s)');
         return streams;
     } catch (fatal) {
