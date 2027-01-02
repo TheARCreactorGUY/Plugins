@@ -372,11 +372,43 @@ function extractMediaTags(text) {
     return { sourceType: sourceType, hdrType: hdrType, codec: codec, bitDepth: bitDepth, audioFormat: audioFormat, tags: tags };
 }
 
+var _raczTimerBag = null;
+
+function createTimerBag() {
+    var ids = [];
+    return {
+        set: function(fn, ms) {
+            var id = setTimeout(function() {
+                var idx = ids.indexOf(id);
+                if (idx >= 0) ids.splice(idx, 1);
+                fn();
+            }, ms);
+            ids.push(id);
+            return id;
+        },
+        clear: function(id) {
+            if (id !== undefined && id !== null) {
+                clearTimeout(id);
+                var idx = ids.indexOf(id);
+                if (idx >= 0) ids.splice(idx, 1);
+            }
+        },
+        clearAll: function() {
+            for (var i = 0; i < ids.length; i++) {
+                clearTimeout(ids[i]);
+            }
+            ids.length = 0;
+        }
+    };
+}
+
 function fetchWithTimeout(url, options, timeoutMs) {
     timeoutMs = timeoutMs || 3800;
     var timer;
+    var setFn = _raczTimerBag ? _raczTimerBag.set : setTimeout;
+    var clearFn = _raczTimerBag ? _raczTimerBag.clear : clearTimeout;
     var timeoutPromise = new Promise(function(_, reject) {
-        timer = setTimeout(function() {
+        timer = setFn(function() {
             reject(new Error('Request timeout (' + timeoutMs + 'ms)'));
         }, timeoutMs);
     });
@@ -384,10 +416,10 @@ function fetchWithTimeout(url, options, timeoutMs) {
         fetch(url, options),
         timeoutPromise
     ]).then(function(res) {
-        clearTimeout(timer);
+        clearFn(timer);
         return res;
     }, function(err) {
-        clearTimeout(timer);
+        clearFn(timer);
         throw err;
     });
 }
@@ -948,11 +980,12 @@ async function queryWecollegeServers(tmdbId, mediaType, season, episode, meta) {
             function finishNow() {
                 if (settled) return;
                 settled = true;
-                clearTimeout(hardTimer);
-                if (graceTimer) clearTimeout(graceTimer);
+                var cFn = _raczTimerBag ? _raczTimerBag.clear : clearTimeout;
+                cFn(hardTimer);
+                if (graceTimer) cFn(graceTimer);
                 resolve();
             }
-            hardTimer = setTimeout(finishNow, 4600);
+            hardTimer = (_raczTimerBag ? _raczTimerBag.set : setTimeout)(finishNow, 4600);
 
             RACZ_STREAM_SERVERS.forEach(function(srv) {
                 var qTitle = srv.useOrigTitle ? (meta.title || meta.originalTitle) : meta.title;
@@ -1072,7 +1105,7 @@ async function queryWecollegeServers(tmdbId, mediaType, season, episode, meta) {
                             if (addedHere > 0) {
                                 serversWithStreams++;
                                 if (!graceTimer && serversWithStreams >= 3) {
-                                    graceTimer = setTimeout(finishNow, 1800);
+                                    graceTimer = (_raczTimerBag ? _raczTimerBag.set : setTimeout)(finishNow, 1800);
                                 }
                             }
                             if (completed >= RACZ_STREAM_SERVERS.length) finishNow();
@@ -1286,6 +1319,8 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
 
     if (!tmdbId) return [];
 
+    var timerBag = createTimerBag();
+    _raczTimerBag = timerBag;
     try {
         var vdrkPromise = fetchVdrkSubtitles(tmdbId, mediaType, season, episode);
         var osPromise = (extraArgs.imdbId && /^tt\d+$/i.test(extraArgs.imdbId))
@@ -1361,9 +1396,9 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
         subTasks.push(vdrkPromise);
         var subGraceTimer;
         var subRace = await Promise.race([
-            Promise.allSettled(subTasks).then(function(r) { clearTimeout(subGraceTimer); return r; }),
+            Promise.allSettled(subTasks).then(function(r) { timerBag.clear(subGraceTimer); return r; }),
             new Promise(function(resolve) {
-                subGraceTimer = setTimeout(function() { resolve([]); }, 800);
+                subGraceTimer = timerBag.set(function() { resolve([]); }, 800);
             })
         ]);
 
@@ -1403,6 +1438,9 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
     } catch (globalErr) {
         console.error('[Racz] Unexpected plugin error: ' + (globalErr && globalErr.message ? globalErr.message : globalErr));
         return [];
+    } finally {
+        timerBag.clearAll();
+        if (_raczTimerBag === timerBag) _raczTimerBag = null;
     }
 }
 

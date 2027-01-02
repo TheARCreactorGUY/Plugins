@@ -41,11 +41,43 @@ var cachedCookieExpiry = 0;
 var cachedApiBase = DEFAULT_API_BASE;
 var activeVerifyBase = VERIFY_BASE;
 
+var _n77TimerBag = null;
+
+function createTimerBag() {
+    var ids = [];
+    return {
+        set: function(fn, ms) {
+            var id = setTimeout(function() {
+                var idx = ids.indexOf(id);
+                if (idx >= 0) ids.splice(idx, 1);
+                fn();
+            }, ms);
+            ids.push(id);
+            return id;
+        },
+        clear: function(id) {
+            if (id !== undefined && id !== null) {
+                clearTimeout(id);
+                var idx = ids.indexOf(id);
+                if (idx >= 0) ids.splice(idx, 1);
+            }
+        },
+        clearAll: function() {
+            for (var i = 0; i < ids.length; i++) {
+                clearTimeout(ids[i]);
+            }
+            ids.length = 0;
+        }
+    };
+}
+
 function safeFetch(url, options, timeoutMs) {
     timeoutMs = timeoutMs || 3200;
     var timer;
+    var setFn = _n77TimerBag ? _n77TimerBag.set : setTimeout;
+    var clearFn = _n77TimerBag ? _n77TimerBag.clear : clearTimeout;
     var timeoutPromise = new Promise(function(_, reject) {
-        timer = setTimeout(function() {
+        timer = setFn(function() {
             reject(new Error('Request timed out (' + timeoutMs + 'ms): ' + url));
         }, timeoutMs);
     });
@@ -54,10 +86,10 @@ function safeFetch(url, options, timeoutMs) {
         fetch(url, options),
         timeoutPromise
     ]).then(function(res) {
-        clearTimeout(timer);
+        clearFn(timer);
         return res;
     }, function(err) {
-        clearTimeout(timer);
+        clearFn(timer);
         throw err;
     });
 }
@@ -332,17 +364,19 @@ function cleanSubLabel(raw) {
 
 function raceWithFallback(promise, ms, fallbackVal) {
     var timer;
+    var setFn = _n77TimerBag ? _n77TimerBag.set : setTimeout;
+    var clearFn = _n77TimerBag ? _n77TimerBag.clear : clearTimeout;
     var timeoutPromise = new Promise(function(resolve) {
-        timer = setTimeout(function() {
+        timer = setFn(function() {
             resolve(fallbackVal);
         }, ms);
     });
     return Promise.race([
         Promise.resolve(promise).then(function(val) {
-            clearTimeout(timer);
+            clearFn(timer);
             return val;
         }, function() {
-            clearTimeout(timer);
+            clearFn(timer);
             return fallbackVal;
         }),
         timeoutPromise
@@ -362,7 +396,7 @@ async function queryOpenSubtitles(imdbId, isMovie, sNum, eNum) {
         var list = data && Array.isArray(data.subtitles) ? data.subtitles : [];
         if (list.length === 0) return [];
 
-        // Prefer UTF-8 encoded tracks first, then cap 2 per language (max 80 total)
+        // Prefer UTF-8 encoded tracks first, then cap 2 per language (max 40 total)
         var sorted = list.slice().sort(function(a, b) {
             var aUtf = (a && /^utf-?8$/i.test(String(a.SubEncoding || ''))) ? 1 : 0;
             var bUtf = (b && /^utf-?8$/i.test(String(b.SubEncoding || ''))) ? 1 : 0;
@@ -372,7 +406,7 @@ async function queryOpenSubtitles(imdbId, isMovie, sNum, eNum) {
         var out = [];
         var perLang = {};
         var seen = {};
-        for (var i = 0; i < sorted.length && out.length < 80; i++) {
+        for (var i = 0; i < sorted.length && out.length < 40; i++) {
             var item = sorted[i];
             if (!item || !item.url || typeof item.url !== 'string') continue;
             var url = encodeSubUrl(item.url);
@@ -440,7 +474,7 @@ function mergeSubtitles(nativeSubs, osSubs, vdrkSubs) {
     var sources = [nativeSubs || [], osSubs || [], vdrkSubs || []];
     for (var sIdx = 0; sIdx < sources.length; sIdx++) {
         var list = sources[sIdx];
-        for (var i = 0; i < list.length && out.length < 90; i++) {
+        for (var i = 0; i < list.length && out.length < 55; i++) {
             var sub = list[i];
             if (!sub || !sub.url || typeof sub.url !== 'string') continue;
             var url = encodeSubUrl(sub.url);
@@ -639,7 +673,7 @@ function parseMasterPlaylist(m3u8Text, baseUrl, streamHeaders, fallbackOrigLang)
     var primaryDisplay = isMulti ? 'Multi' : (ISO_TO_LANG[primaryTag] ? ISO_TO_LANG[primaryTag].name : fbLangInfo.name);
 
     var quality = 'Auto';
-    if (maxW >= 3800 || maxH >= 2100) quality = '4K';
+    if (maxW >= 3800 || maxH >= 2100) quality = '4K 2160p';
     else if (maxW >= 2500 || maxH >= 1400) quality = '1440p';
     else if (maxW >= 1800 || maxH >= 900) quality = '1080p';
     else if (maxW >= 1200 || maxH >= 650) quality = '720p';
@@ -1629,6 +1663,8 @@ async function searchAndResolveOtt(ott, meta, isMovie, season, episode, cookie) 
 }
 
 async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
+    var timerBag = createTimerBag();
+    _n77TimerBag = timerBag;
     try {
         var callArgs = (typeof globalThis !== 'undefined' && globalThis.__CALL_ARGS__) || {};
         extraArgs = Object.assign({}, callArgs, extraArgs || {});
@@ -1676,6 +1712,9 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
     } catch (fatal) {
         console.error('[Net77] Fatal error in getStreams:', fatal && fatal.message ? fatal.message : fatal);
         return [];
+    } finally {
+        timerBag.clearAll();
+        if (_n77TimerBag === timerBag) _n77TimerBag = null;
     }
 }
 

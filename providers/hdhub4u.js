@@ -1,6 +1,6 @@
 /**
  * HDHub4u Provider Plugin for Euthopiar / Universal Streaming Architecture
- * Version: 2.0.0
+ * Version: 2.0.1
  *
  * Dedicated high-speed direct stream provider powered by dynamic Pingora domain
  * failover and Typesense indexing across FSL R2, 10Gbps Pixel Cloud (Google CDN),
@@ -71,11 +71,49 @@ function extractPathFromUrl(u) {
     return (m && m[1]) ? m[1] : '/';
 }
 
-function safeFetch(url, options, timeoutMs) {
+var _hdTimerBag = null;
+
+function createTimerBag() {
+    var ids = [];
+    return {
+        set: function(fn, ms) {
+            var id = setTimeout(function() {
+                var i = ids.indexOf(id);
+                if (i >= 0) ids.splice(i, 1);
+                fn();
+            }, ms);
+            ids.push(id);
+            return id;
+        },
+        clear: function(id) {
+            if (id === undefined || id === null) return;
+            clearTimeout(id);
+            var i = ids.indexOf(id);
+            if (i >= 0) ids.splice(i, 1);
+        },
+        clearAll: function() {
+            for (var i = 0; i < ids.length; i++) clearTimeout(ids[i]);
+            ids.length = 0;
+        }
+    };
+}
+
+function sleepWithBag(ms, timerBag) {
+    var bag = timerBag || _hdTimerBag;
+    return new Promise(function(resolve) {
+        if (bag) bag.set(resolve, ms);
+        else setTimeout(resolve, ms);
+    });
+}
+
+function safeFetch(url, options, timeoutMs, timerBag) {
     timeoutMs = timeoutMs || 3200;
     var timer;
+    var bag = timerBag || _hdTimerBag;
+    var setFn = bag ? bag.set : setTimeout;
+    var clearFn = bag ? bag.clear : clearTimeout;
     var timeoutPromise = new Promise(function(_, reject) {
-        timer = setTimeout(function() {
+        timer = setFn(function() {
             reject(new Error('Request timed out: ' + url));
         }, timeoutMs);
     });
@@ -84,26 +122,29 @@ function safeFetch(url, options, timeoutMs) {
         fetch(url, options),
         timeoutPromise
     ]).then(function(res) {
-        clearTimeout(timer);
+        clearFn(timer);
         return res;
     }, function(err) {
-        clearTimeout(timer);
+        clearFn(timer);
         throw err;
     });
 }
 
-function raceWithTimeout(promise, ms, fallbackVal) {
+function raceWithTimeout(promise, ms, fallbackVal, timerBag) {
     var timer;
+    var bag = timerBag || _hdTimerBag;
+    var setFn = bag ? bag.set : setTimeout;
+    var clearFn = bag ? bag.clear : clearTimeout;
     var timeoutPromise = new Promise(function(resolve) {
-        timer = setTimeout(function() {
+        timer = setFn(function() {
             resolve(fallbackVal);
         }, ms);
     });
     return Promise.race([promise, timeoutPromise]).then(function(val) {
-        clearTimeout(timer);
+        clearFn(timer);
         return val;
     }, function() {
-        clearTimeout(timer);
+        clearFn(timer);
         return fallbackVal;
     });
 }
@@ -345,8 +386,13 @@ function extractMediaTags(text) {
     return { sourceType: sourceType, hdrType: hdrType, codec: codec, bitDepth: bitDepth, audioFormat: audioFormat, tags: tags };
 }
 
-function parseAudiosFromText(text) {
-    if (!text) return { isMulti: false, primary: 'Hindi', tag: 'HIN', badge: '[HIN]', languages: ['hi'] };
+function parseAudiosFromText(text, fallbackLang) {
+    var fbCode = String(fallbackLang || 'hi').toLowerCase().slice(0, 2);
+    var fbTagMap = { 'hi': 'HIN', 'en': 'ENG', 'ta': 'TAM', 'te': 'TEL', 'ml': 'MAL', 'kn': 'KAN', 'bn': 'BEN', 'mr': 'MAR', 'pa': 'PAN', 'ur': 'URD', 'ja': 'JPN', 'ko': 'KOR', 'es': 'SPA', 'fr': 'FRA', 'de': 'GER' };
+    var fbNameMap = { 'HIN': 'Hindi', 'ENG': 'English', 'TAM': 'Tamil', 'TEL': 'Telugu', 'MAL': 'Malayalam', 'KAN': 'Kannada', 'BEN': 'Bengali', 'MAR': 'Marathi', 'PAN': 'Punjabi', 'URD': 'Urdu', 'JPN': 'Japanese', 'KOR': 'Korean', 'SPA': 'Spanish', 'FRA': 'French', 'GER': 'German' };
+    var fbTag = fbTagMap[fbCode] || 'HIN';
+    var fbObj = { isMulti: false, primary: fbNameMap[fbTag] || fbTag, tag: fbTag, code: TAG_TO_ISO[fbTag] || fbCode, badge: '[' + fbTag + ']', languages: [TAG_TO_ISO[fbTag] || fbCode] };
+    if (!text) return fbObj;
     var upper = String(text).toUpperCase();
     var langs = [];
     var isMultiCue = /\b(?:MULTI|DUAL)(?:[-_\s]?AUDIO)?\b/i.test(upper);
@@ -377,15 +423,15 @@ function parseAudiosFromText(text) {
     }
 
     if (isMultiCue || distinct.length > 1) {
-        var detailTag = distinct.length > 0 ? distinct.join(' · ') : 'HIN · ENG';
-        return { isMulti: true, primary: 'Multi', tag: 'MULTI', badge: '[MULTI] [' + detailTag + ']', languages: isoList.length > 0 ? isoList : ['hi', 'en'] };
+        var badge = distinct.length > 0 ? ('[MULTI] [' + distinct.join(' · ') + ']') : '[MULTI]';
+        return { isMulti: true, primary: 'Multi', tag: 'MULTI', code: 'multi', badge: badge, languages: isoList };
     }
     if (distinct.length === 1) {
         var single = distinct[0];
-        var nameMap = { 'HIN': 'Hindi', 'ENG': 'English', 'TAM': 'Tamil', 'TEL': 'Telugu', 'MAL': 'Malayalam', 'KAN': 'Kannada', 'BEN': 'Bengali', 'MAR': 'Marathi', 'PAN': 'Punjabi', 'URD': 'Urdu', 'JPN': 'Japanese', 'KOR': 'Korean', 'SPA': 'Spanish', 'FRA': 'French', 'GER': 'German' };
-        return { isMulti: false, primary: nameMap[single] || single, tag: single, badge: '[' + single + ']', languages: isoList };
+        var singleIso = TAG_TO_ISO[single] || single.toLowerCase();
+        return { isMulti: false, primary: fbNameMap[single] || single, tag: single, code: singleIso, badge: '[' + single + ']', languages: [singleIso] };
     }
-    return { isMulti: false, primary: 'Hindi', tag: 'HIN', badge: '[HIN]', languages: ['hi'] };
+    return fbObj;
 }
 
 function collectAltTitles(arr, rawTitle) {
@@ -624,13 +670,26 @@ async function resolveHubCdnUrl(hubCdnUrl, urlCache) {
     var cacheKey = String(hubCdnUrl || '').replace(/\/+$/, '');
     if (urlCache && urlCache.cdn && urlCache.cdn[cacheKey]) return urlCache.cdn[cacheKey];
     if (urlCache && urlCache.hubCdnThrottled) return [];
-    var work = (async function() {
+    var tb = urlCache && urlCache.timerBag ? urlCache.timerBag : null;
+    var prevChain = (urlCache && urlCache.hubCdnChain) ? urlCache.hubCdnChain : Promise.resolve();
+    var work = prevChain.then(async function() {
     try {
         if (!isValidHttpUrl(hubCdnUrl)) return [];
+        if (urlCache && urlCache.hubCdnThrottled) return [];
+        if (urlCache) {
+            urlCache.cdnAttempted = (urlCache.cdnAttempted || 0) + 1;
+            if (urlCache.cdnAttempted > 4) return [];
+            var elapsedSinceLast = urlCache.lastHubCdnAt ? (Date.now() - urlCache.lastHubCdnAt) : 9999;
+            if (elapsedSinceLast < 550) {
+                await sleepWithBag(550 - elapsedSinceLast, tb);
+                if (urlCache.hubCdnThrottled) return [];
+            }
+            urlCache.lastHubCdnAt = Date.now();
+        }
         var cdnOpts = {
             headers: { 'User-Agent': USER_AGENT, 'Referer': GREENMOTORS_REFERER }
         };
-        var res = await safeFetch(hubCdnUrl, cdnOpts, 3800);
+        var res = await safeFetch(hubCdnUrl, cdnOpts, 3800, tb);
         if (res && res.status === 429) {
             try { if (res.body && typeof res.body.cancel === 'function') res.body.cancel(); } catch (_) {}
             if (urlCache) urlCache.hubCdnThrottled = true;
@@ -676,8 +735,11 @@ async function resolveHubCdnUrl(hubCdnUrl, urlCache) {
         }
     } catch (_) {}
     return [];
-    })();
-    if (urlCache && urlCache.cdn) urlCache.cdn[cacheKey] = work;
+    });
+    if (urlCache) {
+        urlCache.hubCdnChain = work.catch(function() { return []; });
+        if (urlCache.cdn) urlCache.cdn[cacheKey] = work;
+    }
     return work;
 }
 
@@ -983,7 +1045,7 @@ async function resolveHubCloud(hubUrl, activeBase, urlCache) {
         var res = await safeFetch(hubUrl, hubOpts, 4000);
         if (res && res.status === 429) {
             try { if (res.body && typeof res.body.cancel === 'function') res.body.cancel(); } catch (_) {}
-            await new Promise(function(r) { setTimeout(r, 350); });
+            await sleepWithBag(400);
             res = await safeFetch(hubUrl, hubOpts, 4000);
         }
         if (res && res.ok) {
@@ -1011,7 +1073,7 @@ async function resolveHubCloud(hubUrl, activeBase, urlCache) {
                 var gRes = await safeFetch(gx[0], gxOpts, 4000);
                 if (gRes && gRes.status === 429) {
                     try { if (gRes.body && typeof gRes.body.cancel === 'function') gRes.body.cancel(); } catch (_) {}
-                    await new Promise(function(r) { setTimeout(r, 350); });
+                    await sleepWithBag(400);
                     gRes = await safeFetch(gx[0], gxOpts, 4000);
                 }
                 if (gRes && gRes.ok) gText = await gRes.text();
@@ -1166,13 +1228,13 @@ function cleanSubLabel(raw) {
     return s || 'English';
 }
 
-async function queryOpenSubtitlesV3(imdbId, isMovie, sNum, eNum) {
+async function queryOpenSubtitlesV3(imdbId, isMovie, sNum, eNum, timerBag) {
     if (!imdbId || !/^tt\d+$/i.test(imdbId)) return [];
     try {
         var osUrl = isMovie
             ? (OPENSUBS_URL + '/movie/' + encodeURIComponent(imdbId) + '.json')
             : (OPENSUBS_URL + '/series/' + encodeURIComponent(imdbId) + ':' + sNum + ':' + eNum + '.json');
-        var res = await safeFetch(osUrl, { headers: { 'User-Agent': USER_AGENT, 'Accept': 'application/json' } }, 2800);
+        var res = await safeFetch(osUrl, { headers: { 'User-Agent': USER_AGENT, 'Accept': 'application/json' } }, 2800, timerBag);
         if (!res || !res.ok) return [];
         var data = await res.json();
         if (!data || !Array.isArray(data.subtitles)) return [];
@@ -1209,12 +1271,12 @@ async function queryOpenSubtitlesV3(imdbId, isMovie, sNum, eNum) {
     }
 }
 
-async function queryVdrkSubtitles(tmdbId, isMovie, sNum, eNum) {
+async function queryVdrkSubtitles(tmdbId, isMovie, sNum, eNum, timerBag) {
     try {
         var subUrl = isMovie
             ? (SUB_VDRK_URL + '/movie/' + encodeURIComponent(tmdbId))
             : (SUB_VDRK_URL + '/tv/' + encodeURIComponent(tmdbId) + '/' + sNum + '/' + eNum);
-        var res = await safeFetch(subUrl, { headers: { 'User-Agent': USER_AGENT } }, 2500);
+        var res = await safeFetch(subUrl, { headers: { 'User-Agent': USER_AGENT } }, 2500, timerBag);
         if (!res || !res.ok) return [];
         var list = await res.json();
         if (!Array.isArray(list)) return [];
@@ -1239,10 +1301,10 @@ async function queryVdrkSubtitles(tmdbId, isMovie, sNum, eNum) {
     }
 }
 
-async function fetchDualSubtitles(tmdbId, imdbId, isMovie, sNum, eNum) {
+async function fetchDualSubtitles(tmdbId, imdbId, isMovie, sNum, eNum, timerBag) {
     var settled = await Promise.all([
-        imdbId ? queryOpenSubtitlesV3(imdbId, isMovie, sNum, eNum) : Promise.resolve([]),
-        queryVdrkSubtitles(tmdbId, isMovie, sNum, eNum)
+        imdbId ? queryOpenSubtitlesV3(imdbId, isMovie, sNum, eNum, timerBag) : Promise.resolve([]),
+        queryVdrkSubtitles(tmdbId, isMovie, sNum, eNum, timerBag)
     ]);
     var primary = settled[0] || [];
     var secondary = settled[1] || [];
@@ -1270,6 +1332,8 @@ function isNavOrGenreLink(label) {
 }
 
 async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
+    var timerBag = createTimerBag();
+    _hdTimerBag = timerBag;
     try {
         var callArgs = (typeof globalThis !== 'undefined' && globalThis.__CALL_ARGS__) || {};
         extraArgs = Object.assign({}, callArgs, extraArgs || {});
@@ -1283,7 +1347,7 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
         var activeBase = await getActiveBaseUrl(false);
         if (!meta.title) return [];
 
-        var subsPromise = fetchDualSubtitles(tmdbId, meta.imdbId, isMovie, sNum, eNum);
+        var subsPromise = fetchDualSubtitles(tmdbId, meta.imdbId, isMovie, sNum, eNum, timerBag);
 
         var searchTitle = meta.title.replace(/[^\w\s]/g, ' ').replace(/\s+/g, ' ').trim();
         if (!searchTitle) return [];
@@ -1453,14 +1517,14 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
             return [];
         }
 
-        var audioInfo = parseAudiosFromText(selected.title + ' ' + postHtml.slice(0, 4000));
+        var audioInfo = parseAudiosFromText(selected.title + ' ' + postHtml.slice(0, 4000), meta.originalLanguage);
         var epTag = !isMovie ? ('S' + pad(sNum) + 'E' + pad(eNum)) : '';
 
         var aRegex = /<a[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
         var m;
         var streamPromises = [];
         var seenStreamKeys = {};
-        var urlCache = { unwrap: {}, hub: {}, cdn: {} };
+        var urlCache = { unwrap: {}, hub: {}, cdn: {}, timerBag: timerBag };
 
         if (isMovie) {
             var movieLinks = [];
@@ -1613,18 +1677,18 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
         for (var stIdx = 0; stIdx < streamPromises.length; stIdx += 4) {
             if (stIdx > 0) {
                 if (Date.now() - resolveStartMs > 10500) break;
-                await new Promise(function(r) { setTimeout(r, 50); });
+                await sleepWithBag(50, timerBag);
             }
             var remainingBudget = Math.max(2000, 12500 - (Date.now() - resolveStartMs));
             var stBatch = streamPromises.slice(stIdx, stIdx + 4).map(function(fn) { return fn().catch(function() { return []; }); });
-            var stOut = await raceWithTimeout(allSettledSafe(stBatch), remainingBudget, []);
+            var stOut = await raceWithTimeout(allSettledSafe(stBatch), remainingBudget, [], timerBag);
             for (var so = 0; so < stOut.length; so++) settled.push(stOut[so]);
         }
 
         var externalSubs = [];
         var hasAnyStream = settled.some(function(r) { return r && r.status === 'fulfilled' && Array.isArray(r.value) && r.value.length > 0; });
         if (hasAnyStream) {
-            externalSubs = await raceWithTimeout(subsPromise, 1500, []);
+            externalSubs = await raceWithTimeout(subsPromise, 1500, [], timerBag);
         } else {
             subsPromise.catch(function() {});
         }
@@ -1649,7 +1713,7 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
                 seenStreamKeys[streamKey] = true;
 
                 var hasSourceLang = /\b(?:HINDI|HIN|ENGLISH|ENG|TAMIL|TAM|TELUGU|TEL|MALAYALAM|MAL|KANNADA|KAN|BENGALI|BEN|MARATHI|MAR|PUNJABI|PAN|URDU|URD|KOREAN|KOR|JAPANESE|JPN|SPANISH|SPA|FRENCH|FRA|GERMAN|GER|MULTI|DUAL)\b/i.test(sourceText);
-                var itemAudio = hasSourceLang ? parseAudiosFromText(sourceText) : audioInfo;
+                var itemAudio = hasSourceLang ? parseAudiosFromText(sourceText, meta.originalLanguage) : audioInfo;
                 var tech = extractMediaTags(sourceText);
                 var techSuffix = tech.tags.length > 0 ? (' [' + tech.tags.join(' · ') + ']') : '';
 
@@ -1694,7 +1758,7 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
                     provider: 'hdhub4u',
                     server: 'HubCloud',
                     subServer: item.serverName,
-                    language: (itemAudio.languages && itemAudio.languages[0]) || (itemAudio.tag || 'hin').toLowerCase(),
+                    language: itemAudio.isMulti ? 'multi' : ((itemAudio.languages && itemAudio.languages[0]) || itemAudio.code || (itemAudio.tag || 'hi').toLowerCase()),
                     headers: item.headers || { 'User-Agent': USER_AGENT },
                     subtitles: externalSubs,
                     audio: itemAudio,
@@ -1719,6 +1783,9 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
     } catch (e) {
         console.error('[HDHub4u] Unhandled error:', e && e.message ? e.message : e);
         return [];
+    } finally {
+        _hdTimerBag = null;
+        timerBag.clearAll();
     }
 }
 

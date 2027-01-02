@@ -75,6 +75,36 @@ var SUB_LANG_MAP = {
 
 var cachedUhdBaseUrl = null;
 var lastUhdBaseCheck = 0;
+var cachedUhdSitemapPosts = null;
+var cachedUhdSitemapBase = null;
+var lastUhdSitemapCheck = 0;
+var cachedSitemapIndexXml = {};
+var _uhdTimerBag = null;
+
+function createTimerBag() {
+    var ids = [];
+    return {
+        set: function(fn, ms) {
+            var id = setTimeout(function() {
+                var i = ids.indexOf(id);
+                if (i >= 0) ids.splice(i, 1);
+                fn();
+            }, ms);
+            ids.push(id);
+            return id;
+        },
+        clear: function(id) {
+            if (id === undefined || id === null) return;
+            clearTimeout(id);
+            var i = ids.indexOf(id);
+            if (i >= 0) ids.splice(i, 1);
+        },
+        clearAll: function() {
+            for (var i = 0; i < ids.length; i++) clearTimeout(ids[i]);
+            ids.length = 0;
+        }
+    };
+}
 
 function isValidHttpUrl(u) {
     return typeof u === 'string' && /^https?:\/\/[a-z0-9.-]+\.[a-z]{2,}(?::\d+)?(?:[/?#]|$)/i.test(u.trim());
@@ -92,36 +122,40 @@ function encodeUrlUnsafeChars(u) {
 function safeFetch(url, options, timeoutMs) {
     timeoutMs = timeoutMs || 3500;
     var timer;
+    var bag = _uhdTimerBag;
     var timeoutPromise = new Promise(function(_, reject) {
-        timer = setTimeout(function() {
+        var fire = function() {
             reject(new Error('Request timed out: ' + url));
-        }, timeoutMs);
+        };
+        timer = bag ? bag.set(fire, timeoutMs) : setTimeout(fire, timeoutMs);
     });
 
     return Promise.race([
         fetch(url, options),
         timeoutPromise
     ]).then(function(res) {
-        clearTimeout(timer);
+        if (bag) bag.clear(timer); else clearTimeout(timer);
         return res;
     }, function(err) {
-        clearTimeout(timer);
+        if (bag) bag.clear(timer); else clearTimeout(timer);
         throw err;
     });
 }
 
 function raceWithTimeout(promise, ms, fallbackVal) {
     var timer;
+    var bag = _uhdTimerBag;
     var timeoutPromise = new Promise(function(resolve) {
-        timer = setTimeout(function() {
+        var fire = function() {
             resolve(fallbackVal);
-        }, ms);
+        };
+        timer = bag ? bag.set(fire, ms) : setTimeout(fire, ms);
     });
     return Promise.race([promise, timeoutPromise]).then(function(val) {
-        clearTimeout(timer);
+        if (bag) bag.clear(timer); else clearTimeout(timer);
         return val;
     }, function() {
-        clearTimeout(timer);
+        if (bag) bag.clear(timer); else clearTimeout(timer);
         return fallbackVal;
     });
 }
@@ -351,16 +385,17 @@ function parseAudio(text) {
             isMulti: true,
             primary: 'Multi',
             tag: 'MULTI',
+            code: 'multi',
             badge: distinct.length > 0 ? '[MULTI] [' + distinct.join(' · ') + ']' : '[MULTI]',
-            languages: isoList.length > 0 ? isoList : ['en']
+            languages: isoList
         };
     }
     if (distinct.length === 1) {
         var tag = distinct[0];
         var names = { 'HIN': 'Hindi', 'ENG': 'English', 'TAM': 'Tamil', 'TEL': 'Telugu', 'MAL': 'Malayalam', 'KAN': 'Kannada', 'BEN': 'Bengali', 'MAR': 'Marathi', 'PAN': 'Punjabi', 'URD': 'Urdu', 'JPN': 'Japanese', 'KOR': 'Korean', 'SPA': 'Spanish', 'FRA': 'French', 'GER': 'German' };
-        return { isMulti: false, primary: names[tag] || tag, tag: tag, badge: '[' + tag + ']', languages: isoList };
+        return { isMulti: false, primary: names[tag] || tag, tag: tag, code: isoList[0] || 'en', badge: '[' + tag + ']', languages: isoList };
     }
-    return { isMulti: false, primary: 'English', tag: 'ENG', badge: '[ENG]', languages: ['en'] };
+    return { isMulti: false, primary: 'English', tag: 'ENG', code: 'en', badge: '[ENG]', languages: ['en'] };
 }
 
 function collectAltTitles(arr, rawTitle) {
@@ -496,9 +531,9 @@ function calculatePostScore(targetTitle, targetYear, itemTitle, isMovie, sNum) {
         if (/\bmovie\b|\bfilm\b|\bthe\s+last\s+attack\b/i.test(itemTitle)) score -= 80;
         if (/\b(?:oad|ova|special|recap|trailer|aftershow)\b/i.test(itemTitle) && !/\b(?:oad|ova|special)\b/i.test(targetTitle || '')) score -= 100;
         if (sNum) {
-            var rangeM = itemTitle.match(/season\s*0*(\d+)\s*(?:-|to)\s*0*(\d+)/i);
-            var singleM = itemTitle.match(/season\s*0*(\d+)/i);
-            if (rangeM) {
+            var rangeM = itemTitle.match(/season\s*0*(\d{1,2})\s*(?:-|to)\s*0*(\d{1,2})(?!\d)/i);
+            var singleM = itemTitle.match(/season\s*0*(\d{1,2})(?!\d)/i);
+            if (rangeM && parseInt(rangeM[2], 10) > parseInt(rangeM[1], 10) && parseInt(rangeM[2], 10) <= 50) {
                 var rStart = parseInt(rangeM[1], 10);
                 var rEnd = parseInt(rangeM[2], 10);
                 score += (sNum >= rStart && sNum <= rEnd) ? 35 : -80;
@@ -533,24 +568,53 @@ function parseSearchHtml(html, title, year, isMovie, sNum) {
     return (items.length > 0 && items[0].score >= 40) ? items[0] : null;
 }
 
+async function probeUhdBaseReachable(baseUrl, timeoutMs) {
+    try {
+        var clean = String(baseUrl || '').replace(/\/+$/, '');
+        if (!isValidHttpUrl(clean)) return null;
+        var res = await safeFetch(clean + '/sitemap_index.xml', { headers: { 'User-Agent': USER_AGENT } }, timeoutMs || 1800);
+        if (res && res.ok) {
+            var xml = await res.text();
+            if (xml && /post-sitemap/i.test(xml)) {
+                cachedSitemapIndexXml[clean] = xml;
+                return clean;
+            }
+        }
+    } catch (_) {}
+    return null;
+}
+
 async function discoverDynamicBases() {
     var now = Date.now();
     if (cachedUhdBaseUrl && (now - lastUhdBaseCheck < 1800000)) return cachedUhdBaseUrl;
+
+    var primaryOk = await probeUhdBaseReachable(BASE_URL, 1800);
+    if (primaryOk) {
+        cachedUhdBaseUrl = primaryOk;
+        lastUhdBaseCheck = now;
+        return cachedUhdBaseUrl;
+    }
 
     var tasks = [
         safeFetch(MODLIST_UHD_URL, { headers: { 'User-Agent': USER_AGENT } }, 2000).then(async function(res) {
             if (!res || !res.ok) throw new Error('modlist HTTP ' + (res ? res.status : 0));
             var html = await res.text();
             var m = html.match(/url=(https?:\/\/[^"'\s>]+)/i);
-            if (m && isValidHttpUrl(m[1])) return m[1].replace(/\/+$/, '');
-            throw new Error('No modlist URL');
+            if (m && isValidHttpUrl(m[1])) {
+                var okBase = await probeUhdBaseReachable(m[1], 1600);
+                if (okBase) return okBase;
+            }
+            throw new Error('No reachable modlist URL');
         }),
         safeFetch(DYNAMIC_URLS_ENDPOINT, { headers: { 'User-Agent': USER_AGENT } }, 1800).then(async function(res) {
             if (!res || !res.ok) throw new Error('urls.json HTTP ' + (res ? res.status : 0));
             var json = await res.json();
             var dyn = json && json.uhdmovies;
-            if (isValidHttpUrl(dyn)) return dyn.replace(/\/+$/, '');
-            throw new Error('No uhdmovies URL');
+            if (isValidHttpUrl(dyn)) {
+                var okDyn = await probeUhdBaseReachable(dyn, 1600);
+                if (okDyn) return okDyn;
+            }
+            throw new Error('No reachable uhdmovies URL');
         })
     ];
 
@@ -588,10 +652,106 @@ async function fetchSearchBase(base, query, timeoutMs) {
     return { base: normBase, html: html };
 }
 
+async function loadUhdSitemapPosts(baseUrl) {
+    var now = Date.now();
+    var baseClean = String(baseUrl || BASE_URL).replace(/\/+$/, '');
+    if (cachedUhdSitemapPosts && cachedUhdSitemapBase === baseClean && (now - lastUhdSitemapCheck < 1800000)) {
+        return cachedUhdSitemapPosts;
+    }
+    try {
+        var idxXml = cachedSitemapIndexXml[baseClean] || '';
+        if (!idxXml) {
+            var idxRes = await safeFetch(baseClean + '/sitemap_index.xml', { headers: { 'User-Agent': USER_AGENT } }, 3200);
+            if (!idxRes || !idxRes.ok) return [];
+            idxXml = await idxRes.text();
+        }
+        var sitemaps = [];
+        var smRe = /<loc>\s*(https?:\/\/[^<]*post-sitemap[^<]*\.xml)\s*<\/loc>/gi;
+        var m;
+        while ((m = smRe.exec(idxXml)) !== null) {
+            if (sitemaps.indexOf(m[1]) === -1) sitemaps.push(m[1]);
+        }
+        if (sitemaps.length === 0) return [];
+        var settled = await allSettledSafe(sitemaps.slice(0, 10).map(function(smUrl) {
+            return safeFetch(smUrl, { headers: { 'User-Agent': USER_AGENT } }, 5500).then(function(r) {
+                return (r && r.ok) ? r.text() : '';
+            }).catch(function() { return ''; });
+        }));
+        var posts = [];
+        var locRe = /<loc>\s*(https?:\/\/[^<]+\/)\s*<\/loc>/gi;
+        for (var si = 0; si < settled.length; si++) {
+            var xml = settled[si].status === 'fulfilled' ? settled[si].value : '';
+            if (!xml) continue;
+            locRe.lastIndex = 0;
+            var lm;
+            while ((lm = locRe.exec(xml)) !== null) {
+                var u = lm[1].trim();
+                var slug = u.replace(/^https?:\/\/[^/]+\//i, '').replace(/\/+$/, '');
+                if (!slug || /^(?:wp-|category|tag|author|page)/i.test(slug)) continue;
+                var readable = slug
+                    .replace(/^(?:download|watch)-/i, '')
+                    .replace(/(\d)-(?=\d+(?:-|$))/g, '$1~')
+                    .replace(/[-_]+/g, ' ')
+                    .replace(/~/g, '-')
+                    .replace(/\s+/g, ' ')
+                    .trim();
+                posts.push({ url: u, title: readable, lowerTitle: ' ' + readable.toLowerCase() + ' ' });
+            }
+        }
+        if (posts.length > 0) {
+            cachedUhdSitemapPosts = posts;
+            cachedUhdSitemapBase = baseClean;
+            lastUhdSitemapCheck = now;
+        }
+        return posts;
+    } catch (_) {
+        return [];
+    }
+}
+
+function searchSitemapPosts(posts, title, year, isMovie, sNum, altTitles) {
+    if (!Array.isArray(posts) || posts.length === 0) return null;
+    var queries = [title];
+    if (Array.isArray(altTitles)) {
+        for (var ai = 0; ai < Math.min(3, altTitles.length); ai++) {
+            if (altTitles[ai]) queries.push(altTitles[ai]);
+        }
+    }
+    var bestPost = null;
+    var bestScore = 0;
+    for (var qi = 0; qi < queries.length; qi++) {
+        var q = String(queries[qi] || '').trim();
+        var words = cleanTitle(q).split(' ').filter(function(w) { return w.length >= 2; });
+        if (words.length === 0) words = cleanTitle(q).split(' ').filter(Boolean);
+        if (words.length === 0) continue;
+        var anchor = words.reduce(function(a, b) { return b.length > a.length ? b : a; }, words[0]);
+        for (var pi = 0; pi < posts.length; pi++) {
+            var p = posts[pi];
+            if (p.lowerTitle.indexOf(anchor) === -1) continue;
+            var sc = calculatePostScore(q, year, p.title, isMovie, sNum);
+            if (sc > bestScore) {
+                bestScore = sc;
+                bestPost = { title: p.title, url: p.url, score: sc };
+            }
+        }
+        if (bestPost && bestScore >= 100) break;
+    }
+    return bestScore >= 75 ? bestPost : null;
+}
+
 async function searchPost(title, year, isMovie, sNum, altTitles) {
     var cleanQuery = String(title || '').replace(/[:]/g, ' ').replace(/\s+/g, ' ').trim();
     var primaryBase = await discoverDynamicBases();
     var activeBase = primaryBase;
+
+    if (cachedSitemapIndexXml[activeBase]) {
+        var fastSmPosts = await loadUhdSitemapPosts(activeBase);
+        if (fastSmPosts.length > 0) {
+            var fastSmPost = searchSitemapPosts(fastSmPosts, title, year, isMovie, sNum, altTitles);
+            if (fastSmPost) return { post: fastSmPost, base: activeBase };
+            return { post: null, base: activeBase };
+        }
+    }
 
     var found = null;
     try {
@@ -610,7 +770,11 @@ async function searchPost(title, year, isMovie, sNum, altTitles) {
         }
         return { post: found, base: activeBase };
     } catch (primaryErr) {
-        // Short-circuit quickly if the canonical domain is CF-challenged: only probe non-same backups concurrently with 2.2s cap
+        var smPosts = await loadUhdSitemapPosts(activeBase);
+        if (smPosts.length > 0) {
+            var smPost = searchSitemapPosts(smPosts, title, year, isMovie, sNum, altTitles);
+            if (smPost) return { post: smPost, base: activeBase };
+        }
         var fallbacks = [];
         for (var i = 0; i < BACKUP_URLS.length; i++) {
             var b = BACKUP_URLS[i].replace(/\/+$/, '');
@@ -631,66 +795,118 @@ async function searchPost(title, year, isMovie, sNum, altTitles) {
     }
 }
 
+function decodeHtmlAttr(s) {
+    return String(s || '')
+        .replace(/&amp;/gi, '&')
+        .replace(/&#0?38;/gi, '&')
+        .replace(/&quot;/gi, '"')
+        .replace(/&#0?39;/gi, "'");
+}
+
+function absorbSetCookieHeaders(jar, res) {
+    if (!res || !res.headers) return;
+    var raw = (typeof res.headers.get === 'function') ? (res.headers.get('set-cookie') || '') : '';
+    if (!raw) return;
+    var parts = raw.split(/,(?=\s*[^;\s,=]+=)/);
+    for (var i = 0; i < parts.length; i++) {
+        var nv = parts[i].split(';')[0];
+        var eq = nv.indexOf('=');
+        if (eq > 0) {
+            var k = nv.slice(0, eq).trim();
+            var v = nv.slice(eq + 1).trim();
+            if (v === 'deleted' || v === '') delete jar[k];
+            else jar[k] = v;
+        }
+    }
+}
+
+function serializeCookieJar(jar) {
+    var parts = [];
+    for (var k in jar) {
+        if (Object.prototype.hasOwnProperty.call(jar, k) && jar[k] !== undefined && jar[k] !== '') {
+            parts.push(k + '=' + jar[k]);
+        }
+    }
+    return parts.join('; ');
+}
+
+function resolveRelativeAction(action, currentUrl) {
+    var clean = decodeHtmlAttr(action).trim();
+    if (!clean) return currentUrl;
+    if (/^https?:\/\//i.test(clean)) return clean;
+    if (clean.indexOf('//') === 0) return 'https:' + clean;
+    var originM = String(currentUrl || '').match(/^(https?:\/\/[^/]+)/i);
+    if (!originM) return clean;
+    if (clean.charAt(0) === '/') return originM[1] + clean;
+    return currentUrl.replace(/[^/]*$/, '') + clean;
+}
+
 async function resolveNaukriAdda(sidUrl, refererBase) {
-    if (!isValidHttpUrl(sidUrl)) throw new Error('Invalid NaukriAdda URL');
-    var resp1 = await safeFetch(sidUrl, { headers: { 'User-Agent': USER_AGENT, 'Referer': (refererBase || BASE_URL) + '/' } }, 4500);
+    var cleanSidUrl = decodeHtmlAttr(sidUrl);
+    if (!isValidHttpUrl(cleanSidUrl)) throw new Error('Invalid NaukriAdda URL');
+    var cookieJar = {};
+
+    var resp1 = await safeFetch(cleanSidUrl, { headers: { 'User-Agent': USER_AGENT, 'Referer': (refererBase || BASE_URL) + '/' } }, 4500);
     if (!resp1 || !resp1.ok) throw new Error('NaukriAdda step 1 failed');
+    absorbSetCookieHeaders(cookieJar, resp1);
     var html1 = await resp1.text();
     if (/cf-turnstile|challenges\.cloudflare\.com/i.test(html1)) throw new Error('CAPTCHA gated');
-    var finalUrl1 = resp1.url || sidUrl;
+    var finalUrl1 = resp1.url || cleanSidUrl;
 
     var form1ActionMatch = html1.match(/<form[^>]*action=['"]([^'"]*)['"]/i);
     if (!form1ActionMatch) throw new Error('Form 1 action not found');
-    var form1Action = form1ActionMatch[1];
+    var form1Action = resolveRelativeAction(form1ActionMatch[1], finalUrl1);
 
     var inputRegex = /<input[^>]*name=['"]([^'"]*)['"][^>]*value=['"]([^'"]*)['"]/gi;
     var form1Params = [];
     var im;
     while ((im = inputRegex.exec(html1)) !== null) {
-        form1Params.push(encodeURIComponent(im[1]) + '=' + encodeURIComponent(im[2]));
+        form1Params.push(encodeURIComponent(im[1]) + '=' + encodeURIComponent(decodeHtmlAttr(im[2])));
     }
 
-    var resp2 = await safeFetch(form1Action, {
-        method: 'POST',
-        headers: { 'User-Agent': USER_AGENT, 'Content-Type': 'application/x-www-form-urlencoded', 'Referer': finalUrl1 },
-        body: form1Params.join('&')
-    }, 4500);
+    var h2 = { 'User-Agent': USER_AGENT, 'Content-Type': 'application/x-www-form-urlencoded', 'Referer': finalUrl1 };
+    var ck2 = serializeCookieJar(cookieJar);
+    if (ck2) h2['Cookie'] = ck2;
+    var resp2 = await safeFetch(form1Action, { method: 'POST', headers: h2, body: form1Params.join('&') }, 4500);
     if (!resp2 || !resp2.ok) throw new Error('NaukriAdda step 2 failed');
+    absorbSetCookieHeaders(cookieJar, resp2);
     var html2 = await resp2.text();
     var finalUrl2 = resp2.url || form1Action;
 
     var form2ActionMatch = html2.match(/<form[^>]*action=['"]([^'"]*)['"]/i);
     if (!form2ActionMatch) throw new Error('Form 2 action not found');
-    var form2Action = form2ActionMatch[1];
+    var form2Action = resolveRelativeAction(form2ActionMatch[1], finalUrl2);
 
     var form2Params = [];
     inputRegex.lastIndex = 0;
     while ((im = inputRegex.exec(html2)) !== null) {
-        form2Params.push(encodeURIComponent(im[1]) + '=' + encodeURIComponent(im[2]));
+        form2Params.push(encodeURIComponent(im[1]) + '=' + encodeURIComponent(decodeHtmlAttr(im[2])));
     }
 
-    var resp3 = await safeFetch(form2Action, {
-        method: 'POST',
-        headers: { 'User-Agent': USER_AGENT, 'Content-Type': 'application/x-www-form-urlencoded', 'Referer': finalUrl2 },
-        body: form2Params.join('&')
-    }, 4500);
+    var h3 = { 'User-Agent': USER_AGENT, 'Content-Type': 'application/x-www-form-urlencoded', 'Referer': finalUrl2 };
+    var ck3 = serializeCookieJar(cookieJar);
+    if (ck3) h3['Cookie'] = ck3;
+    var resp3 = await safeFetch(form2Action, { method: 'POST', headers: h3, body: form2Params.join('&') }, 4500);
     if (!resp3 || !resp3.ok) throw new Error('NaukriAdda step 3 failed');
+    absorbSetCookieHeaders(cookieJar, resp3);
     var html3 = await resp3.text();
     var finalUrl3 = resp3.url || form2Action;
 
-    var scMatch = html3.match(/sc\(\s*["']([^"']+)["']\s*,\s*["']([^"']+)["']/);
+    var scMatch = html3.match(/sc\(\s*["']([^"']+)["']\s*,\s*(encodeURIComponent\s*\(\s*)?["']([^"']+)["']/);
     if (!scMatch) throw new Error('sc() cookie call not found');
     var cookieName = scMatch[1];
-    var cookieVal = scMatch[2].replace(/\\\//g, '/');
+    var usesEncode = !!scMatch[2];
+    var rawCookieVal = scMatch[3].replace(/\\\//g, '/');
+    cookieJar[cookieName] = usesEncode ? encodeURIComponent(rawCookieVal) : rawCookieVal;
 
     var goMatch = html3.match(/bg\.setAttribute\(\s*['"]href['"]\s*,\s*['"]([^'"]+)['"]/i) ||
                   html3.match(/['"](https?:\\\/\\\/[^'"]+thenaukriadda[^'"]+\?lp_go=[^'"]+)['"]/i) ||
                   html3.match(/['"](https?:\/\/[^'"]+thenaukriadda[^'"]+\?lp_go=[^'"]+)['"]/i);
     if (!goMatch) throw new Error('Go URL not found');
-    var goUrl = goMatch[1].replace(/\\\//g, '/');
+    var goUrl = decodeHtmlAttr(goMatch[1].replace(/\\\//g, '/'));
 
     var resp4 = await safeFetch(goUrl, {
-        headers: { 'User-Agent': USER_AGENT, 'Referer': finalUrl3, 'Cookie': cookieName + '=' + cookieVal }
+        headers: { 'User-Agent': USER_AGENT, 'Referer': finalUrl3, 'Cookie': serializeCookieJar(cookieJar) }
     }, 4500);
     if (!resp4 || !resp4.ok) throw new Error('NaukriAdda step 4 failed');
     var html4 = await resp4.text();
@@ -700,7 +916,11 @@ async function resolveNaukriAdda(sidUrl, refererBase) {
                     html4.match(/['"](https?:\/\/[^'"]*driveseed\.[^'"]+\/r\?[^'"]+)['"]/i);
     if (!destMatch) throw new Error('DriveSeed redirect not found');
 
-    return destMatch[1].replace(/\\\//g, '/');
+    var destUrl = destMatch[1].replace(/\\\//g, '/');
+    if (!/(?:driveseed|driveleech|hubcloud|filepress|gdflix|gdtot)\./i.test(destUrl)) {
+        throw new Error('Non-download redirect: ' + destUrl);
+    }
+    return destUrl;
 }
 
 function inspectMediaMagicBytes(buf, lowerCt) {
@@ -759,14 +979,17 @@ async function analyzeCloudStreamHealth(streamUrl, allowVideoZipUrl) {
             headers: { 'User-Agent': USER_AGENT, 'Range': 'bytes=0-63' },
             redirect: 'follow'
         };
-        var probeRes = await safeFetch(safeUrl, reqOpts, 4000);
+        var probeRes = await safeFetch(safeUrl, reqOpts, 2800);
         if (probeRes && probeRes.status === 429) {
             try { if (probeRes.body && typeof probeRes.body.cancel === 'function') probeRes.body.cancel(); } catch (_) {}
-            await new Promise(function(r) { setTimeout(r, 350); });
-            probeRes = await safeFetch(safeUrl, reqOpts, 4000);
+            await new Promise(function(r) {
+                if (_uhdTimerBag) _uhdTimerBag.set(r, 350);
+                else setTimeout(r, 350);
+            });
+            probeRes = await safeFetch(safeUrl, reqOpts, 2800);
         }
 
-        if (!probeRes || probeRes.status < 200 || probeRes.status >= 400) {
+        if (!probeRes || (probeRes.status !== 200 && probeRes.status !== 206)) {
             try { if (probeRes && probeRes.body && typeof probeRes.body.cancel === 'function') probeRes.body.cancel(); } catch (_) {}
             return { ok: false, size: '', detectedFormat: '' };
         }
@@ -856,7 +1079,7 @@ async function resolveDriveSeed(driveSeedRUrl) {
 
     var resp6 = await safeFetch(fileUrl, {
         headers: { 'User-Agent': USER_AGENT, 'Referer': driveSeedRUrl }
-    }, 5000);
+    }, 4200);
     if (!resp6 || !resp6.ok) throw new Error('DriveSeed /file/ fetch failed');
     var html6 = await resp6.text();
 
@@ -866,17 +1089,53 @@ async function resolveDriveSeed(driveSeedRUrl) {
                       html6.match(/href=['"](https:\/\/[^'"]*googleusercontent\.com\/[^'"]+)['"]/i);
     var pxlMatch = html6.match(/href=['"](https?:\/\/[^'"]*pixeldrain\.[^'"]+\/(?:u|api\/file)\/[a-zA-Z0-9_-]+[^'"]*)['"]/i);
     var r2Match = html6.match(/href=['"](https?:\/\/[^'"]*(?:r2\.cloudflarestorage\.com|\.r2\.dev|workers\.dev)\/[^'"]+)['"]/i);
-    if (!instantMatch && !pxlMatch && !r2Match) throw new Error('Instant Download link not found');
+    var wfileMatch = html6.match(/href=['"]([^'"]*\/wfile\/[a-zA-Z0-9_-]+[^'"]*)['"]/i);
+
+    var directMirrors = [];
+    if (r2Match && r2Match[1]) directMirrors.push(r2Match[1]);
+
+    if (!instantMatch && !pxlMatch && directMirrors.length === 0 && wfileMatch && wfileMatch[1]) {
+        var wUrl = wfileMatch[1].indexOf('http') === 0 ? wfileMatch[1] : (DRIVESEED_BASE + (wfileMatch[1].charAt(0) === '/' ? '' : '/') + wfileMatch[1]);
+        try {
+            var wResp = await safeFetch(wUrl, {
+                headers: { 'User-Agent': USER_AGENT, 'Referer': fileUrl }
+            }, 3800);
+            if (wResp && wResp.ok) {
+                var wHtml = await wResp.text();
+                var mRe = /href=['"](https?:\/\/[^'"]*(?:workers\.dev|r2\.cloudflarestorage\.com|\.r2\.dev|pixeldrain\.[^'"]+\/(?:u|api\/file)\/[a-zA-Z0-9_-]+)[^'"]*)['"]/gi;
+                var wm;
+                while ((wm = mRe.exec(wHtml)) !== null) {
+                    var candHref = decodeHtmlAttr(wm[1]);
+                    if (isValidHttpUrl(candHref) && directMirrors.indexOf(candHref) === -1) {
+                        directMirrors.push(candHref);
+                    }
+                }
+            }
+        } catch (_) {}
+    }
+
+    directMirrors.sort(function(a, b) {
+        function rank(u) {
+            if (/\.r2\.dev|r2\.cloudflarestorage\.com/i.test(u)) return 1;
+            if (/\/\/0\.[a-z0-9-]+\.workers\.dev/i.test(u)) return 2;
+            if (/\/\/hi\d+\.hi\d+\.workers\.dev/i.test(u)) return 5;
+            return 3;
+        }
+        return rank(a) - rank(b);
+    });
+
+    if (!instantMatch && !pxlMatch && directMirrors.length === 0) throw new Error('Instant Download link not found');
     return {
         instantUrl: instantMatch ? instantMatch[1] : '',
         pixeldrainUrl: pxlMatch ? pxlMatch[1] : '',
-        directUrl: r2Match ? r2Match[1] : '',
+        directUrl: directMirrors[0] || '',
+        directMirrors: directMirrors,
         fileUrl: fileUrl
     };
 }
 
 async function resolveDriveSeedMedia(seedInfo) {
-    if (!seedInfo || (!seedInfo.instantUrl && !seedInfo.pixeldrainUrl && !seedInfo.directUrl)) {
+    if (!seedInfo || (!seedInfo.instantUrl && !seedInfo.pixeldrainUrl && !seedInfo.directUrl && !(seedInfo.directMirrors && seedInfo.directMirrors.length))) {
         throw new Error('Instant Download link not found');
     }
     var instantUrl = seedInfo.instantUrl;
@@ -922,9 +1181,25 @@ async function resolveDriveSeedMedia(seedInfo) {
         }
     }
 
-    if (seedInfo.directUrl) {
-        var dHealth = await analyzeCloudStreamHealth(seedInfo.directUrl, /\.(?:mkv|mp4)\.zip(?:$|\?)/i.test(seedInfo.directUrl));
-        if (dHealth && dHealth.ok) return { url: encodeUrlUnsafeChars(seedInfo.directUrl), health: dHealth };
+    var mirrors = Array.isArray(seedInfo.directMirrors) && seedInfo.directMirrors.length > 0
+        ? seedInfo.directMirrors
+        : (seedInfo.directUrl ? [seedInfo.directUrl] : []);
+    if (mirrors.length > 0) {
+        try {
+            var healthyMirror = await firstFulfilled(mirrors.slice(0, 4).map(function(mUrl) {
+                if (/pixeldrain\./i.test(mUrl)) {
+                    return resolveHealthyPixeldrain(mUrl).then(function(res) {
+                        if (res && res.health && res.health.ok) return res;
+                        throw new Error('Unhealthy');
+                    });
+                }
+                return analyzeCloudStreamHealth(mUrl, /\.(?:mkv|mp4)\.zip(?:$|\?)/i.test(mUrl)).then(function(mHealth) {
+                    if (mHealth && mHealth.ok) return { url: encodeUrlUnsafeChars(mUrl), health: mHealth };
+                    throw new Error('Unhealthy');
+                });
+            }));
+            if (healthyMirror) return healthyMirror;
+        } catch (_) {}
     }
     if (seedInfo.pixeldrainUrl) {
         var healthyPxl = await resolveHealthyPixeldrain(seedInfo.pixeldrainUrl);
@@ -988,10 +1263,10 @@ function extractMovieLinks(html, postTitle) {
             distinctByQuality.push(uniqueCandidates[q]);
         }
     }
-    for (var r = 0; r < uniqueCandidates.length && distinctByQuality.length < 3; r++) {
+    for (var r = 0; r < uniqueCandidates.length && distinctByQuality.length < 8; r++) {
         if (distinctByQuality.indexOf(uniqueCandidates[r]) === -1) distinctByQuality.push(uniqueCandidates[r]);
     }
-    return distinctByQuality.slice(0, 3);
+    return distinctByQuality.slice(0, 8);
 }
 
 function extractTvLinks(fullHtml, seasonNum, episodeNum, postTitle) {
@@ -1017,7 +1292,7 @@ function extractTvLinks(fullHtml, seasonNum, episodeNum, postTitle) {
         }
     }
 
-    var epRegex = new RegExp('(?:^|\\b)(?:episode|ep|e)[\\s.]*0*' + episodeNum + '(?:\\b|\\D|$)', 'i');
+    var epRegex = new RegExp('(?:s\\d{1,2}[\\s._-]*e|(?:^|\\b)(?:episode|ep|e)[\\s.]*)0*' + episodeNum + '(?!\\d)', 'i');
     var linkRegex = /<a[^>]+href=["'](https:\/\/[^"']*thenaukriadda[^"']*)["'][^>]*>([\s\S]*?)<\/a>/gi;
     var candidates = [];
     var m;
@@ -1072,10 +1347,10 @@ function extractTvLinks(fullHtml, seasonNum, episodeNum, postTitle) {
             distinctTvByQuality.push(uniqueTv[tq]);
         }
     }
-    for (var tr = 0; tr < uniqueTv.length && distinctTvByQuality.length < 3; tr++) {
+    for (var tr = 0; tr < uniqueTv.length && distinctTvByQuality.length < 8; tr++) {
         if (distinctTvByQuality.indexOf(uniqueTv[tr]) === -1) distinctTvByQuality.push(uniqueTv[tr]);
     }
-    return distinctTvByQuality.slice(0, 3);
+    return distinctTvByQuality.slice(0, 8);
 }
 
 function cleanSubLabel(raw) {
@@ -1238,7 +1513,7 @@ async function resolveCandidateToStream(c, post, meta, activeBase, isMovie, sNum
         provider: 'uhdmovies',
         server: 'DriveSeed',
         subServer: 'Google CDN',
-        language: (c.audio.languages && c.audio.languages[0]) || (c.audio.tag || 'eng').toLowerCase(),
+        language: c.audio.isMulti ? 'multi' : ((c.audio.languages && c.audio.languages[0]) || c.audio.code || 'en'),
         headers: { 'User-Agent': USER_AGENT },
         audio: c.audio,
         hdrType: tech.hdrType,
@@ -1251,6 +1526,9 @@ async function resolveCandidateToStream(c, post, meta, activeBase, isMovie, sNum
 }
 
 async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
+    var reqStartMs = Date.now();
+    var timerBag = createTimerBag();
+    _uhdTimerBag = timerBag;
     try {
         var callArgs = (typeof globalThis !== 'undefined' && globalThis.__CALL_ARGS__) || {};
         extraArgs = Object.assign({}, callArgs, extraArgs || {});
@@ -1292,36 +1570,48 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
             return [];
         }
 
-        // Resolve NaukriAdda gateways concurrently, then serialize DriveSeed hits under 16s total budget
-        var startMs = Date.now();
-        var dsChain = Promise.resolve();
+        // Resolve NaukriAdda + DriveSeed within strict overall 11.4s wall-clock budget
+        var startMs = reqStartMs;
+        var streams = [];
         var enqueueDriveSeed = function(fn) {
-            var next = dsChain.then(function() {
-                if (Date.now() - startMs > 16000) return null;
-                return fn();
-            }, function() {
-                if (Date.now() - startMs > 16000) return null;
-                return fn();
-            });
-            dsChain = next.catch(function() {});
-            return next;
+            if (Date.now() - reqStartMs > 10700) return Promise.resolve(null);
+            return fn();
         };
 
-        var primaryBatch = candidates.slice(0, 3);
-        var settled = await allSettledSafe(primaryBatch.map(function(c) {
-            return resolveCandidateToStream(c, post, meta, activeBase, isMovie, sNum, eNum, enqueueDriveSeed);
-        }));
+        var primaryBatch = candidates.slice(0, 4);
+        var primaryBudget = Math.max(0, 11100 - (Date.now() - reqStartMs));
+        if (primaryBudget > 600) {
+            await raceWithTimeout(
+                allSettledSafe(primaryBatch.map(function(c) {
+                    return resolveCandidateToStream(c, post, meta, activeBase, isMovie, sNum, eNum, enqueueDriveSeed)
+                        .then(function(st) { if (st) streams.push(st); })
+                        .catch(function() {});
+                })),
+                primaryBudget,
+                null
+            );
+        }
 
-        var streams = [];
-        for (var i = 0; i < settled.length; i++) {
-            if (settled[i].status === 'fulfilled' && settled[i].value) {
-                streams.push(settled[i].value);
+        if (streams.length === 0 && candidates.length > 4 && (Date.now() - reqStartMs < 9200)) {
+            var secondaryBatch = candidates.slice(4, 8);
+            var secondaryBudget = Math.max(0, 10900 - (Date.now() - reqStartMs));
+            if (secondaryBudget > 600) {
+                await raceWithTimeout(
+                    allSettledSafe(secondaryBatch.map(function(c) {
+                        return resolveCandidateToStream(c, post, meta, activeBase, isMovie, sNum, eNum, enqueueDriveSeed)
+                            .then(function(st) { if (st) streams.push(st); })
+                            .catch(function() {});
+                    })),
+                    secondaryBudget,
+                    null
+                );
             }
         }
 
         var externalSubs = [];
         if (streams.length > 0) {
-            externalSubs = await raceWithTimeout(subsPromise, 1500, []);
+            var subBudget = Math.min(700, Math.max(120, 11400 - (Date.now() - reqStartMs)));
+            externalSubs = await raceWithTimeout(subsPromise, subBudget, []);
             for (var si = 0; si < streams.length; si++) {
                 streams[si].subtitles = externalSubs;
             }
@@ -1338,6 +1628,9 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
     } catch (e) {
         console.error('[UHDMovies] Unhandled error:', e && e.message ? e.message : e);
         return [];
+    } finally {
+        timerBag.clearAll();
+        if (_uhdTimerBag === timerBag) _uhdTimerBag = null;
     }
 }
 

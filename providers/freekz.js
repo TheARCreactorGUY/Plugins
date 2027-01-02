@@ -15,8 +15,8 @@
 /* =========================================================================
    CONFIG BLOCK: If site changes domain, update ONLY the URLs in this block.
    ========================================================================= */
-var NATIVE_API_BASE = 'https://h5-api.aoneroom.com/wefeed-h5api-bff';
-var NATIVE_HOST = 'mzfi.me';
+var NATIVE_API_BASE = 'https://moviebox26.com/wefeed-h5api-bff';
+var NATIVE_HOST = 'moviebox26.com';
 var BASE_URL = 'https://freekz.to';
 var BACKEND_URL = 'https://vidstuck.cc';
 var OPENSUBS_V3_URL = 'https://opensubtitles-v3.strem.io';
@@ -28,27 +28,35 @@ var TMDB_FALLBACK_URL = 'https://db.wecollege.net/3';
 var PROVIDER_ID = 'freekz';
 var PROVIDER_NAME = 'Freekz';
 
-var KEY_TMDB = "a7f39c821d604e5b9c1e547b";
-var KEY_TS = "61d9a5274c8e3b29f38c291e6";
-var KEY_TOKEN = (typeof globalThis !== "undefined" && globalThis.FREEKZ_KEY_TOKEN) || (typeof __get_freekz_key_token === "function" && __get_freekz_key_token()) || "";
-var KEY_TITLE = "5e28c9147a306d1e29f3674b392a1";
-var KEY_YEAR = "b731e6c94f08675f8341c306e";
-var KEY_SEASON = "d8427b59c38a2f957c3613e85b";
-var KEY_EPISODE = "91c6e4a753d1f785c92346b713d";
-var KEY_SERVER = "6b491e7258d392e7561a9384c";
-var KEY_TYPE = "c281b306d28147a35632e816b";
-var KEY_DATE = "e1649321a39e5814b3027";
-var KEY_LATEST_DATE = "e92543416ad739e5814b3027";
-var KEY_IMDB = "f35a8c19d674b3265e871c4933a725f";
+var KEY_TMDB = "a8f31c9e72d64b01252333b1";
+var KEY_TS = "7c4e91b2d8f53603ae1218f306";
+var KEY_TOKEN = "e2a76d4c91b384d212c523b8406";
+var KEY_TITLE = "9f3b72d1c6e532923e4123c6583f20";
+var KEY_YEAR = "b6d28f41a94704962b31012";
+var KEY_SEASON = "3e8a51d3cf4ef722393c41210";
+var KEY_EPISODE = "f1c74b92815a7293b640d12";
+var KEY_SERVER = "c8a35f7e23a3c6e73429223d531012";
+var KEY_TYPE = "2e445e19d234a332337b54812c610";
+var KEY_DATE = "a4d821e9f46c8154e7223012";
+var KEY_LATEST_DATE = "d04341a6e9d334233512c728f410";
+var KEY_IMDB = "6d2f9153a34d1f8223e3745c1210";
 
 var AES_PASSPHRASE = "7f4c9e2a81d63b05c4f7a9e8126d3b50e1a8c7f23d9465ab0c6e9f1d4a7b832c";
+var AES_LINK_KEY = "33f073c55f6d79123165c2153a4cd578";
 
 var DEFAULT_HEADERS = {
-    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36',
     'Referer': BACKEND_URL + '/',
     'Origin': BACKEND_URL,
     'Accept': 'application/json, text/plain, */*',
     'Content-Type': 'application/json'
+};
+var VIDSTUCK_API_HEADERS = {
+    'User-Agent': DEFAULT_HEADERS['User-Agent'],
+    'Referer': BACKEND_URL + '/',
+    'Accept': 'application/json',
+    'x-media-origin': 'streamgate\u00a0',
+    'x-player-source': 'videngine\u00a0'
 };
 
 var STREAM_CACHE = {};
@@ -151,11 +159,361 @@ function cleanTitle(t) {
     return String(t || '').toLowerCase().replace(/[^a-z0-9]/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
-async function fetchWithTimeout(url, options, timeoutMs) {
+function createTimerBag() {
+    var timers = [];
+    return {
+        set: function(fn, ms) {
+            var id;
+            id = setTimeout(function() {
+                var idx = timers.indexOf(id);
+                if (idx >= 0) timers.splice(idx, 1);
+                fn();
+            }, ms);
+            timers.push(id);
+            return id;
+        },
+        clear: function(id) {
+            if (!id) return;
+            var idx = timers.indexOf(id);
+            if (idx >= 0) timers.splice(idx, 1);
+            clearTimeout(id);
+        },
+        clearAll: function() {
+            var list = timers.slice();
+            timers.length = 0;
+            for (var i = 0; i < list.length; i++) {
+                clearTimeout(list[i]);
+            }
+        }
+    };
+}
+
+var _freekzTimerBag = null;
+
+function sleepWithBag(ms, timerBag) {
+    var bag = timerBag || _freekzTimerBag;
+    return new Promise(function(resolve) {
+        if (bag) {
+            bag.set(resolve, ms);
+        } else {
+            setTimeout(resolve, ms);
+        }
+    });
+}
+
+var B64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+
+function utf8ToBytes(str) {
+    var bytes = [];
+    var s = String(str || '');
+    for (var i = 0; i < s.length; i++) {
+        var c = s.charCodeAt(i);
+        if (c < 0x80) bytes.push(c);
+        else if (c < 0x800) bytes.push(0xc0 | (c >> 6), 0x80 | (c & 0x3f));
+        else if (c >= 0xd800 && c <= 0xdbff && i + 1 < s.length) {
+            var c2 = s.charCodeAt(++i);
+            var cp = 0x10000 + ((c - 0xd800) << 10) + (c2 - 0xdc00);
+            bytes.push(0xf0 | (cp >> 18), 0x80 | ((cp >> 12) & 0x3f), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
+        } else {
+            bytes.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 0x3f), 0x80 | (c & 0x3f));
+        }
+    }
+    return new Uint8Array(bytes);
+}
+
+function bytesToUtf8(bytes) {
+    var out = '';
+    var i = 0;
+    while (i < bytes.length) {
+        var b0 = bytes[i++];
+        if (b0 < 0x80) out += String.fromCharCode(b0);
+        else if ((b0 & 0xe0) === 0xc0) out += String.fromCharCode(((b0 & 0x1f) << 6) | (bytes[i++] & 0x3f));
+        else if ((b0 & 0xf0) === 0xe0) out += String.fromCharCode(((b0 & 0x0f) << 12) | ((bytes[i++] & 0x3f) << 6) | (bytes[i++] & 0x3f));
+        else {
+            var cp = ((b0 & 0x07) << 18) | ((bytes[i++] & 0x3f) << 12) | ((bytes[i++] & 0x3f) << 6) | (bytes[i++] & 0x3f);
+            cp -= 0x10000;
+            out += String.fromCharCode(0xd800 + (cp >> 10), 0xdc00 + (cp & 0x3ff));
+        }
+    }
+    return out;
+}
+
+function bytesToBase64(bytes) {
+    var out = '';
+    for (var i = 0; i < bytes.length; i += 3) {
+        var a = bytes[i];
+        var b = i + 1 < bytes.length ? bytes[i + 1] : 0;
+        var c = i + 2 < bytes.length ? bytes[i + 2] : 0;
+        var n = (a << 16) | (b << 8) | c;
+        out += B64_CHARS[(n >> 18) & 63] + B64_CHARS[(n >> 12) & 63] +
+            (i + 1 < bytes.length ? B64_CHARS[(n >> 6) & 63] : '=') +
+            (i + 2 < bytes.length ? B64_CHARS[n & 63] : '=');
+    }
+    return out;
+}
+
+function base64ToBytes(b64) {
+    var clean = String(b64 || '').replace(/[\r\n\s]/g, '');
+    while (clean.length % 4 !== 0) clean += '=';
+    var lut = {};
+    for (var i = 0; i < 64; i++) lut[B64_CHARS.charAt(i)] = i;
+    var out = [];
+    for (var j = 0; j < clean.length; j += 4) {
+        var c1 = lut[clean.charAt(j)] || 0;
+        var c2 = lut[clean.charAt(j + 1)] || 0;
+        var ch3 = clean.charAt(j + 2);
+        var ch4 = clean.charAt(j + 3);
+        var c3 = ch3 === '=' ? 0 : (lut[ch3] || 0);
+        var c4 = ch4 === '=' ? 0 : (lut[ch4] || 0);
+        var n = (c1 << 18) | (c2 << 12) | (c3 << 6) | c4;
+        out.push((n >> 16) & 0xff);
+        if (ch3 !== '=') out.push((n >> 8) & 0xff);
+        if (ch4 !== '=') out.push(n & 0xff);
+    }
+    return new Uint8Array(out);
+}
+
+function md5RawBytes(bytes) {
+    var n = bytes.length;
+    var state = [1732584193, -271733879, -1732584194, 271733878];
+    var words = [];
+    for (var wi = 0; wi < ((n + 8) >> 6) * 16 + 16; wi++) words[wi] = 0;
+    for (var bi = 0; bi < n; bi++) words[bi >> 2] |= (bytes[bi] & 0xff) << ((bi % 4) << 3);
+    words[n >> 2] |= 0x80 << ((n % 4) << 3);
+    words[(((n + 8) >> 6) << 4) + 14] = (n * 8) & 0xffffffff;
+    words[(((n + 8) >> 6) << 4) + 15] = Math.floor((n * 8) / 0x100000000);
+    function rot(x, c) { return (x << c) | (x >>> (32 - c)); }
+    function step(f, a, b, c, d, x, s, t) {
+        var v = (a + f + x + t) | 0;
+        return (rot(v, s) + b) | 0;
+    }
+    var K = [
+        0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501,
+        0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821,
+        0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa, 0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8,
+        0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed, 0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a,
+        0xfffa3942, 0x8771f681, 0x6d9d6122, 0xfde5380c, 0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70,
+        0x289b7ec6, 0xeaa127fa, 0xd4ef3085, 0x04881d05, 0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665,
+        0xf4292244, 0x432aff97, 0xab9423a7, 0xfc93a039, 0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
+        0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391
+    ];
+    var S = [
+        7,12,17,22,7,12,17,22,7,12,17,22,7,12,17,22,
+        5,9,14,20,5,9,14,20,5,9,14,20,5,9,14,20,
+        4,11,16,23,4,11,16,23,4,11,16,23,4,11,16,23,
+        6,10,15,21,6,10,15,21,6,10,15,21,6,10,15,21
+    ];
+    for (var off = 0; off < words.length; off += 16) {
+        var a = state[0], b = state[1], c = state[2], d = state[3];
+        for (var r = 0; r < 64; r++) {
+            var fnVal, g;
+            if (r < 16) { fnVal = (b & c) | ((~b) & d); g = r; }
+            else if (r < 32) { fnVal = (d & b) | ((~d) & c); g = (5 * r + 1) % 16; }
+            else if (r < 48) { fnVal = b ^ c ^ d; g = (3 * r + 5) % 16; }
+            else { fnVal = c ^ (b | (~d)); g = (7 * r) % 16; }
+            var nextB = step(fnVal, a, b, c, d, words[off + g], S[r], K[r] | 0);
+            a = d; d = c; c = b; b = nextB;
+        }
+        state[0] = (state[0] + a) | 0; state[1] = (state[1] + b) | 0;
+        state[2] = (state[2] + c) | 0; state[3] = (state[3] + d) | 0;
+    }
+    var out = new Uint8Array(16);
+    for (var oi = 0; oi < 4; oi++) {
+        out[oi * 4] = state[oi] & 0xff;
+        out[oi * 4 + 1] = (state[oi] >> 8) & 0xff;
+        out[oi * 4 + 2] = (state[oi] >> 16) & 0xff;
+        out[oi * 4 + 3] = (state[oi] >> 24) & 0xff;
+    }
+    return out;
+}
+
+function evpBytesToKey(passUtf8, saltBytes) {
+    var pass = utf8ToBytes(passUtf8);
+    var derived = new Uint8Array(48);
+    var prev = new Uint8Array(0);
+    var pos = 0;
+    while (pos < 48) {
+        var inp = new Uint8Array(prev.length + pass.length + saltBytes.length);
+        inp.set(prev, 0);
+        inp.set(pass, prev.length);
+        inp.set(saltBytes, prev.length + pass.length);
+        prev = md5RawBytes(inp);
+        var take = Math.min(16, 48 - pos);
+        derived.set(prev.subarray(0, take), pos);
+        pos += take;
+    }
+    return { key: derived.subarray(0, 32), iv: derived.subarray(32, 48) };
+}
+
+var AES_SBOX = null;
+var AES_INV_SBOX = null;
+function initAesTables() {
+    if (AES_SBOX) return;
+    AES_SBOX = new Uint8Array(256);
+    AES_INV_SBOX = new Uint8Array(256);
+    function rotl8(x, s) { return ((x << s) | (x >>> (8 - s))) & 0xff; }
+    var p = 1, q = 1;
+    do {
+        p = p ^ (p << 1) ^ (p & 0x80 ? 0x1b : 0);
+        p &= 0xff;
+        q ^= q << 1; q ^= q << 2; q ^= q << 4;
+        q ^= q & 0x80 ? 0x09 : 0;
+        q &= 0xff;
+        var xformed = q ^ rotl8(q, 1) ^ rotl8(q, 2) ^ rotl8(q, 3) ^ rotl8(q, 4) ^ 0x63;
+        AES_SBOX[p] = xformed;
+        AES_INV_SBOX[xformed] = p;
+    } while (p !== 1);
+    AES_SBOX[0] = 0x63;
+    AES_INV_SBOX[0x63] = 0;
+}
+
+function gfMul(a, b) {
+    var r = 0;
+    for (var i = 0; i < 8; i++) {
+        if (b & 1) r ^= a;
+        var hi = a & 0x80;
+        a = (a << 1) & 0xff;
+        if (hi) a ^= 0x1b;
+        b >>>= 1;
+    }
+    return r;
+}
+
+function aes256ExpandKey(keyBytes) {
+    initAesTables();
+    var w = new Uint32Array(60);
+    for (var i = 0; i < 8; i++) {
+        w[i] = ((keyBytes[4 * i] << 24) | (keyBytes[4 * i + 1] << 16) | (keyBytes[4 * i + 2] << 8) | keyBytes[4 * i + 3]) >>> 0;
+    }
+    var rcon = [0, 1, 2, 4, 8, 16, 32, 64, 128];
+    for (var j = 8; j < 60; j++) {
+        var temp = w[j - 1];
+        if (j % 8 === 0) {
+            temp = ((temp << 8) | (temp >>> 24)) >>> 0;
+            temp = ((AES_SBOX[(temp >>> 24) & 0xff] << 24) | (AES_SBOX[(temp >>> 16) & 0xff] << 16) | (AES_SBOX[(temp >>> 8) & 0xff] << 8) | AES_SBOX[temp & 0xff]) >>> 0;
+            temp ^= (rcon[j / 8] << 24) >>> 0;
+        } else if (j % 8 === 4) {
+            temp = ((AES_SBOX[(temp >>> 24) & 0xff] << 24) | (AES_SBOX[(temp >>> 16) & 0xff] << 16) | (AES_SBOX[(temp >>> 8) & 0xff] << 8) | AES_SBOX[temp & 0xff]) >>> 0;
+        }
+        w[j] = (w[j - 8] ^ temp) >>> 0;
+    }
+    return w;
+}
+
+function aes256EncryptBlock(blk, w) {
+    var s = new Uint8Array(blk);
+    function addRK(rnd) {
+        for (var c = 0; c < 4; c++) {
+            var kw = w[rnd * 4 + c];
+            s[c * 4] ^= (kw >>> 24) & 0xff; s[c * 4 + 1] ^= (kw >>> 16) & 0xff;
+            s[c * 4 + 2] ^= (kw >>> 8) & 0xff; s[c * 4 + 3] ^= kw & 0xff;
+        }
+    }
+    addRK(0);
+    for (var r = 1; r <= 14; r++) {
+        for (var i = 0; i < 16; i++) s[i] = AES_SBOX[s[i]];
+        var t = s[1]; s[1] = s[5]; s[5] = s[9]; s[9] = s[13]; s[13] = t;
+        t = s[2]; s[2] = s[10]; s[10] = t; t = s[6]; s[6] = s[14]; s[14] = t;
+        t = s[15]; s[15] = s[11]; s[11] = s[7]; s[7] = s[3]; s[3] = t;
+        if (r < 14) {
+            for (var c = 0; c < 4; c++) {
+                var off = c * 4, a0 = s[off], a1 = s[off + 1], a2 = s[off + 2], a3 = s[off + 3];
+                s[off] = gfMul(a0, 2) ^ gfMul(a1, 3) ^ a2 ^ a3;
+                s[off + 1] = a0 ^ gfMul(a1, 2) ^ gfMul(a2, 3) ^ a3;
+                s[off + 2] = a0 ^ a1 ^ gfMul(a2, 2) ^ gfMul(a3, 3);
+                s[off + 3] = gfMul(a0, 3) ^ a1 ^ a2 ^ gfMul(a3, 2);
+            }
+        }
+        addRK(r);
+    }
+    return s;
+}
+
+function aes256DecryptBlock(blk, w) {
+    var s = new Uint8Array(blk);
+    function addRK(rnd) {
+        for (var c = 0; c < 4; c++) {
+            var kw = w[rnd * 4 + c];
+            s[c * 4] ^= (kw >>> 24) & 0xff; s[c * 4 + 1] ^= (kw >>> 16) & 0xff;
+            s[c * 4 + 2] ^= (kw >>> 8) & 0xff; s[c * 4 + 3] ^= kw & 0xff;
+        }
+    }
+    addRK(14);
+    for (var r = 13; r >= 0; r--) {
+        var t = s[13]; s[13] = s[9]; s[9] = s[5]; s[5] = s[1]; s[1] = t;
+        t = s[2]; s[2] = s[10]; s[10] = t; t = s[6]; s[6] = s[14]; s[14] = t;
+        t = s[3]; s[3] = s[7]; s[7] = s[11]; s[11] = s[15]; s[15] = t;
+        for (var i = 0; i < 16; i++) s[i] = AES_INV_SBOX[s[i]];
+        addRK(r);
+        if (r > 0) {
+            for (var c = 0; c < 4; c++) {
+                var off = c * 4, a0 = s[off], a1 = s[off + 1], a2 = s[off + 2], a3 = s[off + 3];
+                s[off] = gfMul(a0, 14) ^ gfMul(a1, 11) ^ gfMul(a2, 13) ^ gfMul(a3, 9);
+                s[off + 1] = gfMul(a0, 9) ^ gfMul(a1, 14) ^ gfMul(a2, 11) ^ gfMul(a3, 13);
+                s[off + 2] = gfMul(a0, 13) ^ gfMul(a1, 9) ^ gfMul(a2, 14) ^ gfMul(a3, 11);
+                s[off + 3] = gfMul(a0, 11) ^ gfMul(a1, 13) ^ gfMul(a2, 9) ^ gfMul(a3, 14);
+            }
+        }
+    }
+    return s;
+}
+
+function aes256CbcEncryptOpenSsl(plainText, passphrase) {
+    var salt = new Uint8Array(8);
+    var seed = Date.now();
+    for (var si = 0; si < 8; si++) salt[si] = ((seed >>> ((si % 4) * 8)) ^ Math.floor(Math.random() * 256)) & 0xff;
+    var kv = evpBytesToKey(passphrase, salt);
+    var w = aes256ExpandKey(kv.key);
+    var plain = utf8ToBytes(plainText);
+    var padLen = 16 - (plain.length % 16);
+    var padded = new Uint8Array(plain.length + padLen);
+    padded.set(plain, 0);
+    for (var pi = plain.length; pi < padded.length; pi++) padded[pi] = padLen;
+    var out = new Uint8Array(16 + padded.length);
+    out.set([0x53, 0x61, 0x6c, 0x74, 0x65, 0x64, 0x5f, 0x5f], 0);
+    out.set(salt, 8);
+    var prev = kv.iv;
+    for (var off = 0; off < padded.length; off += 16) {
+        var blk = new Uint8Array(16);
+        for (var bi = 0; bi < 16; bi++) blk[bi] = padded[off + bi] ^ prev[bi];
+        var enc = aes256EncryptBlock(blk, w);
+        out.set(enc, 16 + off);
+        prev = enc;
+    }
+    return bytesToBase64(out);
+}
+
+function aes256CbcDecryptRaw(cipherBytes, keyBytes, ivBytes) {
+    if (!cipherBytes || cipherBytes.length === 0 || cipherBytes.length % 16 !== 0) return '';
+    var w = aes256ExpandKey(keyBytes);
+    var out = new Uint8Array(cipherBytes.length);
+    var prev = ivBytes;
+    for (var off = 0; off < cipherBytes.length; off += 16) {
+        var blk = cipherBytes.subarray(off, off + 16);
+        var dec = aes256DecryptBlock(blk, w);
+        for (var bi = 0; bi < 16; bi++) out[off + bi] = dec[bi] ^ prev[bi];
+        prev = blk;
+    }
+    var pad = out[out.length - 1];
+    if (pad < 1 || pad > 16) return '';
+    for (var pi = out.length - pad; pi < out.length; pi++) {
+        if (out[pi] !== pad) return '';
+    }
+    return bytesToUtf8(out.subarray(0, out.length - pad));
+}
+
+function encryptTerrorblade(payloadObj) {
+    return aes256CbcEncryptOpenSsl(JSON.stringify(payloadObj), AES_PASSPHRASE);
+}
+
+async function fetchWithTimeout(url, options, timeoutMs, timerBag) {
     timeoutMs = timeoutMs || 3000;
     var timer;
+    var bag = timerBag || _freekzTimerBag;
+    var setFn = bag ? bag.set : setTimeout;
+    var clearFn = bag ? bag.clear : clearTimeout;
     var timeoutPromise = new Promise(function(_, reject) {
-        timer = setTimeout(function() {
+        timer = setFn(function() {
             reject(new Error('Request timeout (' + timeoutMs + 'ms)'));
         }, timeoutMs);
     });
@@ -165,10 +523,10 @@ async function fetchWithTimeout(url, options, timeoutMs) {
             fetch(url, options),
             timeoutPromise
         ]);
-        clearTimeout(timer);
+        clearFn(timer);
         return res;
     } catch (err) {
-        clearTimeout(timer);
+        clearFn(timer);
         throw err;
     }
 }
@@ -682,31 +1040,46 @@ var LANGUAGE_MAP = {
     'cat': { name: 'Catalan', tag: 'CAT' }, 'per': { name: 'Persian', tag: 'PER' }, 'fas': { name: 'Persian', tag: 'PER' }, 'urd': { name: 'Urdu', tag: 'URD' }
 };
 
+var TAG_ISO2 = {
+    ENG: 'en', HIN: 'hi', SPA: 'es', FRA: 'fr', GER: 'de', ITA: 'it', JPN: 'ja',
+    KOR: 'ko', POR: 'pt', RUS: 'ru', TAM: 'ta', TEL: 'te', ARA: 'ar', CHI: 'zh',
+    BEN: 'bn', MAL: 'ml', KAN: 'kn', MAR: 'mr', PAN: 'pa', URD: 'ur', IND: 'id',
+    MSA: 'ms', TUR: 'tr', VIE: 'vi', THA: 'th', POL: 'pl', PER: 'fa', DUT: 'nl',
+    SWE: 'sv', UKR: 'uk', RON: 'ro', MULTI: 'multi', TGL: 'tl', NOR: 'no',
+    DAN: 'da', FIN: 'fi', CZE: 'cs', HUN: 'hu', GRE: 'el', HEB: 'he',
+    BUL: 'bg', HRV: 'hr', SRP: 'sr', SLV: 'sl', SLK: 'sk', CAT: 'ca'
+};
+
 function getLangInfo(codeOrName) {
     if (!codeOrName) return { name: 'English', tag: 'ENG', code: 'en' };
     var lower = String(codeOrName).toLowerCase().trim();
     if (LANGUAGE_MAP[lower]) {
-        return { name: LANGUAGE_MAP[lower].name, tag: LANGUAGE_MAP[lower].tag, code: lower === 'multi' ? 'multi' : lower.slice(0, 2) };
+        var entry = LANGUAGE_MAP[lower];
+        return { name: entry.name, tag: entry.tag, code: TAG_ISO2[entry.tag] || (lower === 'multi' ? 'multi' : lower.slice(0, 2)) };
     }
     for (var k in LANGUAGE_MAP) {
         if (LANGUAGE_MAP[k].name.toLowerCase() === lower) {
-            return { name: LANGUAGE_MAP[k].name, tag: LANGUAGE_MAP[k].tag, code: k.slice(0, 2) };
+            var e2 = LANGUAGE_MAP[k];
+            return { name: e2.name, tag: e2.tag, code: TAG_ISO2[e2.tag] || k.slice(0, 2) };
         }
     }
     return { name: String(codeOrName), tag: lower.slice(0, 3).toUpperCase(), code: lower.slice(0, 2) };
 }
 
 var SERVERS = [
+    { id: "orion", name: "Orion", format: "mp4", defaultRes: "1080p", audioTag: "ENG" },
     { id: "atlas", name: "Atlas", format: "m3u8", defaultRes: "1080p", audioTag: "ENG" },
-    { id: "ursa", name: "Ursa", format: "m3u8", defaultRes: "1080p", audioTag: "ENG" },
-    { id: "daedalus", name: "Daedalus", format: "m3u8", defaultRes: "1080p", audioTag: "ENG" },
-    { id: "orion", name: "Orion", format: "mpd", defaultRes: "1080p", audioTag: "ENG" },
+    { id: "daedalus", name: "Daedalus", format: "mpd", defaultRes: "1080p", audioTag: "ENG" },
     { id: "andromeda", name: "Andromeda", format: "mpd", defaultRes: "1080p", audioTag: "ENG" }
 ];
 
-function detectServerAudio(url, server, dubInfo) {
-    if (dubInfo && (dubInfo.lanCode || dubInfo.lanName)) {
-        return getLangInfo(dubInfo.lanCode || dubInfo.lanName);
+function detectServerAudio(url, server, dubInfo, fallbackIso) {
+    if (dubInfo && dubInfo.lanCode) {
+        var dc = String(dubInfo.lanCode).toLowerCase().trim();
+        if (dc === 'orig' || dc === 'original') {
+            return getLangInfo(fallbackIso || 'en');
+        }
+        return getLangInfo(dc);
     }
     var clean = (url || '').toLowerCase();
     if (clean.indexOf('hindi') >= 0 || clean.indexOf('_hin') >= 0 || clean.indexOf('/hin') >= 0) return getLangInfo('hi');
@@ -714,7 +1087,16 @@ function detectServerAudio(url, server, dubInfo) {
     if (clean.indexOf('spanish') >= 0 || clean.indexOf('_spa') >= 0 || clean.indexOf('/spa') >= 0) return getLangInfo('es');
     if (clean.indexOf('tamil') >= 0 || clean.indexOf('_tam') >= 0 || clean.indexOf('/tam') >= 0) return getLangInfo('ta');
     if (clean.indexOf('telugu') >= 0 || clean.indexOf('_tel') >= 0 || clean.indexOf('/tel') >= 0) return getLangInfo('te');
+    if (clean.indexOf('malayalam') >= 0 || clean.indexOf('_mal') >= 0 || clean.indexOf('/mal') >= 0) return getLangInfo('ml');
+    if (clean.indexOf('korean') >= 0 || clean.indexOf('_kor') >= 0 || clean.indexOf('/kor') >= 0) return getLangInfo('ko');
+    if (clean.indexOf('japanese') >= 0 || clean.indexOf('_jpn') >= 0 || clean.indexOf('/jpn') >= 0) return getLangInfo('ja');
     if (clean.indexOf('russian') >= 0 || clean.indexOf('_rus') >= 0 || clean.indexOf('/rus') >= 0) return getLangInfo('ru');
+    if (fallbackIso && fallbackIso !== 'en' && server && (server.id === 'atlas' || server.id === 'daedalus' || server.id === 'andromeda')) {
+        return getLangInfo('en');
+    }
+    if (fallbackIso && server && server.id === 'orion') {
+        return getLangInfo(fallbackIso);
+    }
     if (server && server.audioTag && server.audioTag !== 'MULTI') return getLangInfo(server.audioTag);
     return getLangInfo('en');
 }
@@ -726,12 +1108,26 @@ function decryptLink(cipherText) {
         return trimmed;
     }
     try {
-        var cryptoObj = (typeof CryptoJS !== 'undefined' && CryptoJS.AES) ? CryptoJS : ((typeof globalThis !== 'undefined' && globalThis.CryptoJS && globalThis.CryptoJS.AES) ? globalThis.CryptoJS : null);
-        if (cryptoObj && cryptoObj.AES && cryptoObj.enc && cryptoObj.enc.Utf8) {
-            var utf8Str = cryptoObj.AES.decrypt(trimmed, AES_PASSPHRASE).toString(cryptoObj.enc.Utf8);
-            if (utf8Str && (utf8Str.indexOf('http://') === 0 || utf8Str.indexOf('https://') === 0 || utf8Str.indexOf('/') === 0)) {
-                return utf8Str;
+        var decStr = '';
+        if (trimmed.indexOf('v3_') === 0) {
+            var raw = base64ToBytes(trimmed.slice(3));
+            if (raw.length > 16) {
+                decStr = aes256CbcDecryptRaw(raw.subarray(16), utf8ToBytes(AES_LINK_KEY), raw.subarray(0, 16));
             }
+        } else {
+            var salRaw = base64ToBytes(trimmed);
+            if (salRaw.length > 16 && salRaw[0] === 0x53 && salRaw[1] === 0x61 && salRaw[2] === 0x6c && salRaw[3] === 0x74) {
+                var salt = salRaw.subarray(8, 16);
+                var kv1 = evpBytesToKey(AES_LINK_KEY, salt);
+                decStr = aes256CbcDecryptRaw(salRaw.subarray(16), kv1.key, kv1.iv);
+                if (!decStr || (decStr.indexOf('http') !== 0 && decStr.indexOf('/') !== 0)) {
+                    var kv2 = evpBytesToKey(AES_PASSPHRASE, salt);
+                    decStr = aes256CbcDecryptRaw(salRaw.subarray(16), kv2.key, kv2.iv);
+                }
+            }
+        }
+        if (decStr && (decStr.indexOf('http://') === 0 || decStr.indexOf('https://') === 0 || decStr.indexOf('/') === 0)) {
+            return decStr;
         }
     } catch (_) {}
     return null;
@@ -747,20 +1143,20 @@ function normalizeUrl(url) {
 
 function classifyFormat(item, url, defaultFormat) {
     var rawUrl = (url || '').toLowerCase();
-    var format = (item && item.format) ? String(item.format).toLowerCase() : '';
-    if (rawUrl.indexOf('.m3u8') >= 0 || format === 'm3u8' || format === 'hls') return { type: 'm3u8', format: 'hls' };
+    var format = (item && (item.type || item.format)) ? String(item.type || item.format).toLowerCase() : '';
+    if (rawUrl.indexOf('.m3u8') >= 0 || rawUrl.indexOf('/atlas/') >= 0 || format === 'm3u8' || format === 'hls') return { type: 'm3u8', format: 'hls' };
     if (rawUrl.indexOf('.mpd') >= 0 || format === 'mpd' || format === 'dash') return { type: 'mpd', format: 'dash' };
     if (rawUrl.indexOf('.mp4') >= 0 || format === 'mp4') return { type: 'mp4', format: 'mp4' };
-    return defaultFormat === 'mpd' ? { type: 'mpd', format: 'dash' } : { type: 'm3u8', format: 'hls' };
+    return defaultFormat === 'mpd' ? { type: 'mpd', format: 'dash' } : (defaultFormat === 'mp4' ? { type: 'mp4', format: 'mp4' } : { type: 'm3u8', format: 'hls' });
 }
 
 function buildHeadersForStreamUrl(url) {
     var lower = String(url || '').toLowerCase();
-    if (lower.indexOf('hakunaymatata.com') >= 0 || lower.indexOf('aoneroom.com') >= 0 || lower.indexOf(NATIVE_HOST) >= 0) {
-        return { 'User-Agent': 'libmpv', 'Referer': 'https://' + NATIVE_HOST + '/' };
+    if (lower.indexOf('hakunaymatata.com') >= 0) {
+        return { 'User-Agent': DEFAULT_HEADERS['User-Agent'] };
     }
-    if (lower.indexOf('akamai') >= 0 || lower.indexOf('fastly') >= 0) {
-        return { 'User-Agent': DEFAULT_HEADERS['User-Agent'], 'Origin': BASE_URL, 'Referer': BASE_URL + '/' };
+    if (lower.indexOf('aoneroom.com') >= 0 || lower.indexOf(NATIVE_HOST) >= 0) {
+        return { 'User-Agent': 'libmpv', 'Referer': 'https://' + NATIVE_HOST + '/' };
     }
     if (lower.indexOf('cloudfront') >= 0) {
         return { 'User-Agent': DEFAULT_HEADERS['User-Agent'] };
@@ -789,17 +1185,20 @@ function cleanSubLabel(raw) {
     return label || 'English';
 }
 
-function raceWithFallback(promise, ms, fallbackVal) {
+function raceWithFallback(promise, ms, fallbackVal, timerBag) {
     var timer;
+    var bag = timerBag || _freekzTimerBag;
+    var setFn = bag ? bag.set : setTimeout;
+    var clearFn = bag ? bag.clear : clearTimeout;
     var timeoutPromise = new Promise(function(resolve) {
-        timer = setTimeout(function() { resolve(fallbackVal); }, ms);
+        timer = setFn(function() { resolve(fallbackVal); }, ms);
     });
     return Promise.race([
         Promise.resolve(promise).then(function(val) {
-            clearTimeout(timer);
+            clearFn(timer);
             return val;
         }, function() {
-            clearTimeout(timer);
+            clearFn(timer);
             return fallbackVal;
         }),
         timeoutPromise
@@ -876,7 +1275,7 @@ function mergeSubtitles(nativeSubs, osSubs, vdrkSubs) {
     var groups = [nativeSubs || [], osSubs || [], vdrkSubs || []];
     for (var g = 0; g < groups.length; g++) {
         var arr = groups[g];
-        for (var i = 0; i < arr.length && out.length < 90; i++) {
+        for (var i = 0; i < arr.length && out.length < 55; i++) {
             var sub = arr[i];
             if (!sub || !sub.url || typeof sub.url !== 'string') continue;
             var u = encodeSubUrl(sub.url);
@@ -884,7 +1283,7 @@ function mergeSubtitles(nativeSubs, osSubs, vdrkSubs) {
             var lbl = cleanSubLabel(sub.name || sub.language || sub.lang || 'English');
             var base = lbl.split(/\s*[\(\[]/)[0].trim().toLowerCase() || lbl.toLowerCase();
             var c = perLang[base] || 0;
-            if (c >= (g === 0 ? 5 : 3)) continue;
+            if (c >= 2) continue;
             perLang[base] = c + 1;
             seen[u] = true;
             var obj = { url: u, language: lbl, lang: lbl, name: lbl };
@@ -916,20 +1315,35 @@ async function fetchTmdbDetails(tmdbType, tmdbId) {
     return null;
 }
 
-async function fetchSubtitles(tmdbId, effectiveType, season, episode, title, year, date, latestDate) {
+async function fetchSubtitles(tmdbId, effectiveType, season, episode, title, year, date, latestDate, timerBag) {
     if (!KEY_TOKEN) return [];
     try {
-        var tokenPayload = { [KEY_TMDB]: String(tmdbId), [KEY_TYPE]: effectiveType, [KEY_SERVER]: 'subtitle' };
+        var tbPayload = { id: String(tmdbId), media_type: effectiveType, path: 'subtitle' };
+        var tokenPayload = {};
+        tokenPayload[KEY_TMDB] = String(tmdbId);
+        tokenPayload[KEY_TYPE] = effectiveType;
+        tokenPayload[KEY_SERVER] = 'subtitle';
         if (effectiveType === 'tv') {
+            tbPayload.season = Number(season);
+            tbPayload.episode = Number(episode);
             tokenPayload[KEY_SEASON] = Number(season);
             tokenPayload[KEY_EPISODE] = Number(episode);
         }
-        var tokenRes = await fetchWithTimeout(BACKEND_URL + '/backend/zxc', {
+        tokenPayload.terrorblade = encryptTerrorblade(tbPayload);
+        var tokenRes = await fetchWithTimeout(BACKEND_URL + '/backend/techies', {
             method: 'POST',
             headers: DEFAULT_HEADERS,
             body: JSON.stringify(tokenPayload)
-        }, 2200);
-        if (!tokenRes.ok) return [];
+        }, 2200, timerBag);
+        if (tokenRes && tokenRes.status === 429) {
+            await sleepWithBag(550, timerBag);
+            tokenRes = await fetchWithTimeout(BACKEND_URL + '/backend/techies', {
+                method: 'POST',
+                headers: DEFAULT_HEADERS,
+                body: JSON.stringify(tokenPayload)
+            }, 2200, timerBag);
+        }
+        if (!tokenRes || !tokenRes.ok) return [];
         var tokenData = await tokenRes.json();
         if (!tokenData || !tokenData.token || !tokenData.ts) return [];
 
@@ -942,14 +1356,15 @@ async function fetchSubtitles(tmdbId, effectiveType, season, episode, title, yea
         qObj[KEY_TITLE] = title;
         qObj[KEY_YEAR] = year;
         qObj[KEY_DATE] = date;
+        if (tokenData.sessionId) qObj.sessionId = tokenData.sessionId;
         if (latestDate) qObj[KEY_LATEST_DATE] = latestDate;
         if (effectiveType === 'tv') {
             qObj[KEY_SEASON] = String(season);
             qObj[KEY_EPISODE] = String(episode);
         }
         var subRes = await fetchWithTimeout(BACKEND_URL + '/backend/subtitle?' + encodeQuery(qObj), {
-            headers: { 'User-Agent': DEFAULT_HEADERS['User-Agent'], 'Referer': BACKEND_URL + '/', 'Accept': 'application/json' }
-        }, 1800);
+            headers: VIDSTUCK_API_HEADERS
+        }, 1800, timerBag);
         if (!subRes.ok) return [];
         var subData = await subRes.json();
         var captions = (subData && (subData.captions || subData.subtitles)) || [];
@@ -974,20 +1389,40 @@ async function fetchSubtitles(tmdbId, effectiveType, season, episode, title, yea
     }
 }
 
-async function fetchServerStream(serverId, tmdbId, effectiveType, season, episode, title, year, date, latestDate, imdbId, dubCode, dubType, tokenOverride) {
+async function fetchServerStream(serverId, tmdbId, effectiveType, season, episode, title, year, date, latestDate, imdbId, dubCode, dubType, tokenOverride, timerBag, staggerMs) {
     if (!KEY_TOKEN) return null;
     try {
+        if (staggerMs > 0) await sleepWithBag(staggerMs, timerBag);
         var tokenData = tokenOverride;
         if (!tokenData) {
-            var tokenPayload = { [KEY_TMDB]: String(tmdbId), [KEY_TYPE]: effectiveType, [KEY_SERVER]: serverId };
+            var tbPayload = { id: String(tmdbId), media_type: effectiveType, path: serverId };
+            var tokenPayload = {};
+            tokenPayload[KEY_TMDB] = String(tmdbId);
+            tokenPayload[KEY_TYPE] = effectiveType;
+            tokenPayload[KEY_SERVER] = serverId;
             if (effectiveType === 'tv') {
+                tbPayload.season = Number(season);
+                tbPayload.episode = Number(episode);
                 tokenPayload[KEY_SEASON] = Number(season);
                 tokenPayload[KEY_EPISODE] = Number(episode);
             }
-            var tokenRes = await fetchWithTimeout(BACKEND_URL + '/backend/zxc', {
+            tokenPayload.terrorblade = encryptTerrorblade(tbPayload);
+            var tokenRes = await fetchWithTimeout(BACKEND_URL + '/backend/techies', {
                 method: 'POST', headers: DEFAULT_HEADERS, body: JSON.stringify(tokenPayload)
-            }, 2200);
-            if (!tokenRes.ok) return null;
+            }, 2500, timerBag);
+            if (tokenRes && tokenRes.status === 429) {
+                await sleepWithBag(1400 + ((staggerMs || 0) * 3), timerBag);
+                tokenRes = await fetchWithTimeout(BACKEND_URL + '/backend/techies', {
+                    method: 'POST', headers: DEFAULT_HEADERS, body: JSON.stringify(tokenPayload)
+                }, 2500, timerBag);
+                if (tokenRes && tokenRes.status === 429) {
+                    await sleepWithBag(2400 + ((staggerMs || 0) * 3), timerBag);
+                    tokenRes = await fetchWithTimeout(BACKEND_URL + '/backend/techies', {
+                        method: 'POST', headers: DEFAULT_HEADERS, body: JSON.stringify(tokenPayload)
+                    }, 2500, timerBag);
+                }
+            }
+            if (!tokenRes || !tokenRes.ok) return null;
             tokenData = await tokenRes.json();
             if (!tokenData || !tokenData.token || !tokenData.ts) return null;
         }
@@ -1001,15 +1436,28 @@ async function fetchServerStream(serverId, tmdbId, effectiveType, season, episod
         qObj[KEY_TITLE] = title;
         qObj[KEY_YEAR] = year;
         qObj[KEY_DATE] = date;
+        if (tokenData.sessionId) qObj.sessionId = tokenData.sessionId;
         if (latestDate) qObj[KEY_LATEST_DATE] = latestDate;
         if (effectiveType === 'tv') { qObj[KEY_SEASON] = String(season); qObj[KEY_EPISODE] = String(episode); }
         if (imdbId) qObj[KEY_IMDB] = imdbId;
         if (dubCode) { qObj.dubCode = String(dubCode); qObj.dubType = String(dubType || 0); }
 
         var streamRes = await fetchWithTimeout(BACKEND_URL + '/backend/servers/' + serverId + '?' + encodeQuery(qObj), {
-            headers: { 'User-Agent': DEFAULT_HEADERS['User-Agent'], 'Referer': BACKEND_URL + '/', 'Accept': 'application/json' }
-        }, 2500);
-        if (!streamRes.ok) return null;
+            headers: VIDSTUCK_API_HEADERS
+        }, 3200, timerBag);
+        if (streamRes && streamRes.status === 429) {
+            await sleepWithBag(1200 + (staggerMs || 0), timerBag);
+            streamRes = await fetchWithTimeout(BACKEND_URL + '/backend/servers/' + serverId + '?' + encodeQuery(qObj), {
+                headers: VIDSTUCK_API_HEADERS
+            }, 3200, timerBag);
+            if (streamRes && streamRes.status === 429) {
+                await sleepWithBag(2400 + (staggerMs || 0), timerBag);
+                streamRes = await fetchWithTimeout(BACKEND_URL + '/backend/servers/' + serverId + '?' + encodeQuery(qObj), {
+                    headers: VIDSTUCK_API_HEADERS
+                }, 3200, timerBag);
+            }
+        }
+        if (!streamRes || !streamRes.ok) return null;
         var data = await streamRes.json();
         if (data && (data.links || data.dubs || data.subtitles)) {
             data._tokenData = tokenData;
@@ -1021,7 +1469,63 @@ async function fetchServerStream(serverId, tmdbId, effectiveType, season, episod
     }
 }
 
+async function isAtlasStreamPlayable(url, headers, timerBag) {
+    try {
+        var res = await fetchWithTimeout(url, { headers: headers || {} }, 2500, timerBag);
+        if (res && res.status === 429) {
+            await sleepWithBag(450, timerBag);
+            res = await fetchWithTimeout(url, { headers: headers || {} }, 2500, timerBag);
+        }
+        if (!res || !res.ok) return false;
+        var txt = await res.text();
+        if (!txt || txt.indexOf('#EXTM3U') < 0) return false;
+        var lines = txt.split(/\r?\n/);
+        var segUrl = '';
+        for (var i = 0; i < lines.length; i++) {
+            var ln = lines[i].trim();
+            if (!ln || ln.charAt(0) === '#') continue;
+            segUrl = ln;
+            break;
+        }
+        if (!segUrl) return false;
+        if (segUrl.indexOf('http') !== 0) {
+            var slash = url.lastIndexOf('/');
+            segUrl = slash >= 0 ? (url.slice(0, slash + 1) + segUrl.replace(/^\/+/, '')) : segUrl;
+        }
+        if (/\.m3u8(?:$|\?)/i.test(segUrl) || txt.indexOf('#EXT-X-STREAM-INF') >= 0) {
+            var vRes = await fetchWithTimeout(segUrl, { headers: headers || {} }, 1900, timerBag);
+            if (!vRes || !vRes.ok) return false;
+            var vTxt = await vRes.text();
+            if (!vTxt || vTxt.indexOf('#EXTM3U') < 0) return false;
+            var vLines = vTxt.split(/\r?\n/);
+            var subSeg = '';
+            for (var vi = 0; vi < vLines.length; vi++) {
+                var vln = vLines[vi].trim();
+                if (!vln || vln.charAt(0) === '#') continue;
+                subSeg = vln;
+                break;
+            }
+            if (!subSeg) return true;
+            if (subSeg.indexOf('http') !== 0) {
+                var vSlash = segUrl.lastIndexOf('/');
+                subSeg = vSlash >= 0 ? (segUrl.slice(0, vSlash + 1) + subSeg.replace(/^\/+/, '')) : subSeg;
+            }
+            segUrl = subSeg;
+        }
+        var segHdrs = Object.assign({}, headers || {}, { 'Range': 'bytes=0-63' });
+        var segRes = await fetchWithTimeout(segUrl, { headers: segHdrs }, 1700, timerBag);
+        if (!segRes || (segRes.status !== 200 && segRes.status !== 206)) return false;
+        var ct = String(segRes.headers && segRes.headers.get ? (segRes.headers.get('content-type') || '') : '').toLowerCase();
+        if (ct.indexOf('text/html') >= 0) return false;
+        return true;
+    } catch (_) {
+        return false;
+    }
+}
+
 async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
+    var timerBag = createTimerBag();
+    _freekzTimerBag = timerBag;
     try {
         var callArgs = (typeof globalThis !== 'undefined' && globalThis.__CALL_ARGS__) || {};
         extraArgs = Object.assign({}, callArgs, extraArgs || {});
@@ -1047,7 +1551,7 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
         var imdbId = extraArgs.imdbId || extraArgs.imdb_id || '';
         var originalLanguage = extraArgs.originalLanguage || extraArgs.original_language || '';
 
-        if (!mediaTitle || !releaseYear || !imdbId) {
+        if (!mediaTitle || !releaseYear || !imdbId || !originalLanguage) {
             var fb = await fetchTmdbDetails(effectiveType, tmdbId);
             if (fb) {
                 mediaTitle = mediaTitle || fb.title || fb.name || '';
@@ -1066,53 +1570,17 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
         latestDate = latestDate || releaseDate;
         originalLanguage = originalLanguage || (mediaType === 'anime' ? 'ja' : 'en');
 
-        var nativeRes = await (async function() {
-            try {
-                var searchQ = mediaTitle.replace(/[^\w\s]/g, ' ').replace(/\s+/g, ' ').trim();
-                var items = await searchNativeSubjects(searchQ);
-                var cands = selectNativeCandidates(items, mediaTitle, releaseYear, !isMovie, sNum, originalLanguage);
-                if (cands.length === 0) {
-                    var subtitlePrefix = mediaTitle.split(/:\s+|\s+[-–—]\s+/)[0].replace(/[^\w\s]/g, ' ').replace(/\s+/g, ' ').trim();
-                    if (subtitlePrefix && subtitlePrefix.toLowerCase() !== searchQ.toLowerCase()) {
-                        items = await searchNativeSubjects(subtitlePrefix);
-                        cands = selectNativeCandidates(items, mediaTitle, releaseYear, !isMovie, sNum, originalLanguage);
-                    }
-                }
-                if (cands.length === 0 && searchQ.indexOf(' ') >= 0) {
-                    var firstWord = searchQ.split(' ')[0];
-                    if (firstWord && firstWord.length > 3) {
-                        items = await searchNativeSubjects(firstWord);
-                        cands = selectNativeCandidates(items, mediaTitle, releaseYear, !isMovie, sNum, originalLanguage);
-                    }
-                }
-                var candResults = await Promise.all(cands.map(function(c) {
-                    return fetchNativeStreams(c, !isMovie, sNum, eNum, mediaTitle, releaseYear, originalLanguage);
-                }));
-                var allStreams = [];
-                var allSubs = [];
-                var seenNativeBaseUrls = {};
-                for (var cr = 0; cr < candResults.length; cr++) {
-                    var nRes = candResults[cr];
-                    if (nRes && Array.isArray(nRes.streams)) {
-                        for (var nsi = 0; nsi < nRes.streams.length; nsi++) {
-                            var st = nRes.streams[nsi];
-                            var baseKey = (st.url || '').split('?')[0] + '|' + st.language;
-                            if (!seenNativeBaseUrls[baseKey]) {
-                                seenNativeBaseUrls[baseKey] = true;
-                                allStreams.push(st);
-                            }
-                        }
-                    }
-                    if (nRes && Array.isArray(nRes.subtitles)) allSubs = allSubs.concat(nRes.subtitles);
-                }
-                return { streams: allStreams, subtitles: allSubs };
-            } catch (err) {
-                return { streams: [], subtitles: [] };
-            }
-        })();
+        // Native aoneroom/moviebox26 upstream currently returns a uniform 23s VIP promo clip; skip blocking on it.
+        var nativeRes = { streams: [], subtitles: [] };
 
-        var serverSubtitles = [];
-        var serverResults = { servers: [] };
+        var vsGroup = await Promise.all([
+            Promise.all(SERVERS.map(function(srv, idx) {
+                return fetchServerStream(srv.id, tmdbId, effectiveType, sNum, eNum, mediaTitle, releaseYear, releaseDate, latestDate, imdbId, '', '', null, timerBag, idx * 90).catch(function() { return null; });
+            })),
+            Promise.resolve([])
+        ]);
+        var serverSubtitles = vsGroup[1] || [];
+        var serverResults = { servers: vsGroup[0] || [] };
 
         var streams = [];
         var seenUrls = {};
@@ -1133,6 +1601,17 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
             var data = serverList[i];
             if (!data) continue;
 
+            var origDub = null;
+            if (Array.isArray(data.dubs)) {
+                for (var di = 0; di < data.dubs.length; di++) {
+                    var dObj = data.dubs[di];
+                    if (dObj && Number(dObj.type) === 0 && dObj.original) {
+                        origDub = dObj;
+                        break;
+                    }
+                }
+            }
+
             var linksArray = Array.isArray(data.links) ? data.links : [];
             for (var j = 0; j < linksArray.length; j++) {
                 var linkObj = linksArray[j];
@@ -1146,7 +1625,7 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
 
                 var fmtInfo = classifyFormat(linkObj, finalUrl, server.format);
                 var quality = linkObj.resolution ? normalizeQualityLabel(linkObj.resolution) : normalizeQualityLabel(linkObj.quality || server.defaultRes);
-                var audioInfo = detectServerAudio(finalUrl, server);
+                var audioInfo = detectServerAudio(finalUrl, server, origDub, originalLanguage);
                 var isAdapt = fmtInfo.format === 'hls' || fmtInfo.format === 'dash';
                 var stLabel = fmtInfo.format === 'dash' ? 'Adaptive DASH' : (isAdapt ? 'Adaptive HLS' : 'Direct MP4');
 
@@ -1172,25 +1651,46 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
                     server: 'Vidstuck',
                     subServer: server.name,
                     language: audioInfo.code || 'en',
-                    audio: { isMulti: false, primary: audioInfo.name, tag: audioInfo.tag, badge: '[' + audioInfo.tag + ']', languages: [audioInfo.code || 'en'] },
+                    audio: { isMulti: false, primary: audioInfo.name, tag: audioInfo.tag, code: audioInfo.code || 'en', badge: '[' + audioInfo.tag + ']', languages: [audioInfo.code || 'en'] },
                     headers: buildHeadersForStreamUrl(finalUrl),
                     subtitles: []
                 });
             }
         }
 
-        // Only fetch dual-source external subtitles when real streams exist (zero wasted calls on empty/decoy titles)
+        // Only fetch dual-source external subtitles + validate Atlas edge segments in parallel when streams exist
         var allSubtitles = [];
         if (streams.length > 0) {
+            var atlasIndices = [];
+            for (var ai = 0; ai < streams.length; ai++) {
+                if (streams[ai].subServer === 'Atlas' || streams[ai].url.indexOf('/atlas/edge') >= 0) {
+                    atlasIndices.push(ai);
+                }
+            }
             var extRes = await Promise.all([
-                imdbId ? raceWithFallback(queryOpenSubtitles(imdbId, isMovie, sNum, eNum), 1500, []) : Promise.resolve([]),
-                raceWithFallback(queryVdrkSubtitles(tmdbId, isMovie, sNum, eNum), 1500, [])
+                imdbId ? raceWithFallback(queryOpenSubtitles(imdbId, isMovie, sNum, eNum), 1500, [], timerBag) : Promise.resolve([]),
+                raceWithFallback(queryVdrkSubtitles(tmdbId, isMovie, sNum, eNum), 1500, [], timerBag),
+                Promise.all(atlasIndices.map(function(idx) {
+                    return isAtlasStreamPlayable(streams[idx].url, streams[idx].headers, timerBag);
+                }))
             ]);
+            var atlasOk = extRes[2] || [];
+            if (atlasIndices.length > 0) {
+                var dropMap = {};
+                for (var ak = 0; ak < atlasIndices.length; ak++) {
+                    if (atlasOk[ak] === false) dropMap[atlasIndices[ak]] = true;
+                }
+                if (Object.keys(dropMap).length > 0) {
+                    streams = streams.filter(function(_, idx) { return !dropMap[idx]; });
+                }
+            }
             allSubtitles = mergeSubtitles((nativeRes.subtitles || []).concat(serverSubtitles || []), extRes[0], extRes[1]);
             for (var si = 0; si < streams.length; si++) {
                 streams[si].subtitles = allSubtitles;
             }
-            STREAM_CACHE[cacheKey] = { timestamp: Date.now(), streams: streams };
+            if (streams.length > 0) {
+                STREAM_CACHE[cacheKey] = { timestamp: Date.now(), streams: streams };
+            }
         }
 
         console.log('[Freekz] Returning ' + streams.length + ' stream(s), ' + allSubtitles.length + ' subtitle(s)');
@@ -1198,6 +1698,9 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
     } catch (fatal) {
         console.error('[Freekz] Fatal error in getStreams:', fatal);
         return [];
+    } finally {
+        _freekzTimerBag = null;
+        timerBag.clearAll();
     }
 }
 

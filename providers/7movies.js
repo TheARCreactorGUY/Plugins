@@ -316,7 +316,7 @@ function normalizeQualityLabel(raw) {
     if (dimMatch) {
         var w = parseInt(dimMatch[1], 10) || 0;
         var h = parseInt(dimMatch[2], 10) || 0;
-        if (w >= 3200 || h >= 2000) return '4K';
+        if (w >= 3200 || h >= 2000) return '4K 2160p';
         if (w >= 2400 || h >= 1300) return '1440p';
         if (w >= 1700 || h >= 800) return '1080p';
         if (w >= 1100 || h >= 600) return '720p';
@@ -324,7 +324,7 @@ function normalizeQualityLabel(raw) {
         return '360p';
     }
     // Strict DS4K-safe hierarchy: explicit numeric resolutions before standalone 4K/UHD
-    if (/2160p?\b/i.test(q)) return '4K';
+    if (/2160p?\b/i.test(q)) return '4K 2160p';
     if (/1440p?\b/i.test(q)) return '1440p';
     if (/1080[pi]?\b|\bfhd\b/i.test(q)) return '1080p';
     if (/720p?\b/i.test(q)) return '720p';
@@ -335,7 +335,7 @@ function normalizeQualityLabel(raw) {
                  .replace(/\b4k[.\-_ ]?remaster(?:ed)?\b/gi, '')
                  .replace(/\b4k[.\-_ ]?sdr\b/gi, '')
                  .replace(/\b4k[.\-_ ]?hdr\b/gi, '');
-    if (/\b(?:4k|uhd)\b/i.test(clean)) return '4K';
+    if (/\b(?:4k|uhd)\b/i.test(clean)) return '4K 2160p';
     if (/\b2k\b/i.test(clean)) return '1440p';
     if (/\bhd\b/i.test(clean)) return '720p';
     if (/^\d{3,4}$/.test(q)) return q + 'p';
@@ -402,37 +402,69 @@ function extractMediaTags(text, explicitTags) {
     return { sourceType: sourceType, hdrType: hdrType, codec: codec, bitDepth: bitDepth, audioFormat: audioFormat, tags: tags };
 }
 
-async function fetchWithTimeout(url, options, timeoutMs) {
+function createTimerBag() {
+    var ids = [];
+    return {
+        set: function(fn, ms) {
+            var id = setTimeout(function() {
+                var i = ids.indexOf(id);
+                if (i >= 0) ids.splice(i, 1);
+                fn();
+            }, ms);
+            ids.push(id);
+            return id;
+        },
+        clear: function(id) {
+            if (id === undefined || id === null) return;
+            clearTimeout(id);
+            var i = ids.indexOf(id);
+            if (i >= 0) ids.splice(i, 1);
+        },
+        clearAll: function() {
+            for (var i = 0; i < ids.length; i++) clearTimeout(ids[i]);
+            ids.length = 0;
+        }
+    };
+}
+
+var _7mTimerBag = null;
+
+async function fetchWithTimeout(url, options, timeoutMs, timerBag) {
     timeoutMs = timeoutMs || 2800;
+    var bag = timerBag || _7mTimerBag;
     var timer;
+    var setFn = bag ? bag.set : setTimeout;
+    var clearFn = bag ? bag.clear : clearTimeout;
     var timeoutPromise = new Promise(function(_, reject) {
-        timer = setTimeout(function() {
+        timer = setFn(function() {
             reject(new Error('Request timeout (' + timeoutMs + 'ms)'));
         }, timeoutMs);
     });
     try {
         var res = await Promise.race([fetch(url, options), timeoutPromise]);
-        clearTimeout(timer);
+        clearFn(timer);
         return res;
     } catch (err) {
-        clearTimeout(timer);
+        clearFn(timer);
         throw err;
     }
 }
 
-function raceWithFallback(promise, ms, fallbackVal) {
+function raceWithFallback(promise, ms, fallbackVal, timerBag) {
     var timer;
+    var setFn = timerBag ? timerBag.set : setTimeout;
+    var clearFn = timerBag ? timerBag.clear : clearTimeout;
     var timeoutPromise = new Promise(function(resolve) {
-        timer = setTimeout(function() {
+        timer = setFn(function() {
             resolve(fallbackVal);
         }, ms);
     });
     return Promise.race([
         Promise.resolve(promise).then(function(val) {
-            clearTimeout(timer);
+            clearFn(timer);
             return val;
         }, function() {
-            clearTimeout(timer);
+            clearFn(timer);
             return fallbackVal;
         }),
         timeoutPromise
@@ -568,7 +600,7 @@ async function analyzeCloudStreamHealth(streamUrl) {
         var res = await fetchWithTimeout(streamUrl, reqOpts, 2800);
         if (res && res.status === 429) {
             try { if (res.body && typeof res.body.cancel === 'function') res.body.cancel(); } catch (_) {}
-            await new Promise(function(r) { setTimeout(r, 350); });
+            await new Promise(function(r) { (_7mTimerBag ? _7mTimerBag.set : setTimeout)(r, 350); });
             res = await fetchWithTimeout(streamUrl, reqOpts, 2800);
         }
         try { if (res && res.body && typeof res.body.cancel === 'function') res.body.cancel(); } catch (_) {}
@@ -730,7 +762,7 @@ async function query7MoviesDownloads(tmdbId, mediaType, season, episode, meta) {
                 var tokHdrs = { 'User-Agent': USER_AGENT, 'Referer': activeBase + '/', 'Origin': activeBase };
                 var fileRes = await fetchWithTimeout(activeBase + tokPath, { headers: tokHdrs, redirect: 'manual' }, 2800);
                 if (fileRes.status === 429 && (Date.now() - dlStartTime < 5500)) {
-                    await new Promise(function(r) { setTimeout(r, 250); });
+                    await new Promise(function(r) { (_7mTimerBag ? _7mTimerBag.set : setTimeout)(r, 250); });
                     fileRes = await fetchWithTimeout(activeBase + tokPath, { headers: tokHdrs, redirect: 'manual' }, 2800);
                 }
                 if (fileRes && fileRes.status >= 500 && FALLBACK_BASE_URLS.length > 1) {
@@ -1012,7 +1044,7 @@ function parsePunkflixMaster(m3uText, baseUrl) {
     var top = variants[0] || null;
     var quality = 'Auto';
     if (top) {
-        if (top.w >= 3200 || top.h >= 2000) quality = '4K';
+        if (top.w >= 3200 || top.h >= 2000) quality = '4K 2160p';
         else if (top.w >= 2400 || top.h >= 1300) quality = '1440p';
         else if (top.w >= 1700 || top.h >= 800) quality = '1080p';
         else if (top.w >= 1100 || top.h >= 600) quality = '720p';
@@ -1323,7 +1355,7 @@ async function queryPunkflix(tmdbId, mediaType, season, episode, meta) {
     return { streams: streams, subtitles: subtitles };
 }
 
-async function queryOpenSubtitles(imdbId, mediaType, season, episode) {
+async function queryOpenSubtitles(imdbId, mediaType, season, episode, timerBag) {
     var cleanImdb = String(imdbId || '').trim();
     if (!/^tt\d+$/i.test(cleanImdb)) return [];
     try {
@@ -1331,7 +1363,7 @@ async function queryOpenSubtitles(imdbId, mediaType, season, episode) {
         var subUrl = isMovie
             ? (OPENSUBS_V3_URL + '/subtitles/movie/' + encodeURIComponent(cleanImdb) + '.json')
             : (OPENSUBS_V3_URL + '/subtitles/series/' + encodeURIComponent(cleanImdb) + ':' + (season || 1) + ':' + (episode || 1) + '.json');
-        var res = await fetchWithTimeout(subUrl, { headers: { 'User-Agent': USER_AGENT, 'Accept': 'application/json' } }, 2500);
+        var res = await fetchWithTimeout(subUrl, { headers: { 'User-Agent': USER_AGENT, 'Accept': 'application/json' } }, 2500, timerBag);
         if (!res || !res.ok) return [];
         var data = await res.json();
         var list = data && Array.isArray(data.subtitles) ? data.subtitles : [];
@@ -1346,7 +1378,7 @@ async function queryOpenSubtitles(imdbId, mediaType, season, episode) {
         var out = [];
         var perLang = {};
         var seen = {};
-        for (var i = 0; i < sorted.length && out.length < 80; i++) {
+        for (var i = 0; i < sorted.length && out.length < 40; i++) {
             var item = sorted[i];
             if (!item || !item.url || typeof item.url !== 'string') continue;
             var url = encodeSubUrl(item.url);
@@ -1364,12 +1396,12 @@ async function queryOpenSubtitles(imdbId, mediaType, season, episode) {
     }
 }
 
-async function queryVdrkSubtitles(tmdbId, mediaType, season, episode) {
+async function queryVdrkSubtitles(tmdbId, mediaType, season, episode, timerBag) {
     try {
         var subUrl = mediaType === 'movie'
             ? (SUB_VDRK_URL + '/movie/' + encodeURIComponent(tmdbId))
             : (SUB_VDRK_URL + '/tv/' + encodeURIComponent(tmdbId) + '/' + (season || 1) + '/' + (episode || 1));
-        var res = await fetchWithTimeout(subUrl, { headers: { 'User-Agent': USER_AGENT } }, 2500);
+        var res = await fetchWithTimeout(subUrl, { headers: { 'User-Agent': USER_AGENT } }, 2500, timerBag);
         if (!res || !res.ok) return [];
         var list = await res.json();
         if (!Array.isArray(list)) return [];
@@ -1409,7 +1441,7 @@ function mergeSubtitles(nativeSubs, osSubs, vdrkSubs) {
     var sources = [nativeSubs || [], osSubs || [], vdrkSubs || []];
     for (var sIdx = 0; sIdx < sources.length; sIdx++) {
         var list = sources[sIdx];
-        for (var i = 0; i < list.length && out.length < 90; i++) {
+        for (var i = 0; i < list.length && out.length < 55; i++) {
             var sub = list[i];
             if (!sub || !sub.url || typeof sub.url !== 'string') continue;
             var url = encodeSubUrl(sub.url);
@@ -1435,14 +1467,16 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
 
     if (!tmdbId) return [];
 
+    var timerBag = createTimerBag();
+    _7mTimerBag = timerBag;
     try {
         var initialImdb = extraArgs.imdbId || extraArgs.imdb_id || '';
         var meta = await resolveMetadata(tmdbId, mediaType, extraArgs);
         if (!meta || !meta.title) return [];
 
         var targetImdb = initialImdb || meta.imdbId || '';
-        var osPromise = targetImdb ? queryOpenSubtitles(targetImdb, mediaType, season, episode) : null;
-        var vdrkPromise = queryVdrkSubtitles(tmdbId, mediaType, season, episode);
+        var osPromise = targetImdb ? queryOpenSubtitles(targetImdb, mediaType, season, episode, timerBag) : null;
+        var vdrkPromise = queryVdrkSubtitles(tmdbId, mediaType, season, episode, timerBag);
 
         var results = await Promise.allSettled([
             query7MoviesDownloads(tmdbId, mediaType, season, episode, meta),
@@ -1474,8 +1508,8 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
         if (allStreams.length === 0) return [];
 
         // Non-blocking dual-source subtitle merge (short grace window so slow VDRK never stalls stream return)
-        var osSubs = osPromise ? await raceWithFallback(osPromise, 400, []) : [];
-        var vdrkSubs = await raceWithFallback(vdrkPromise, 350, []);
+        var osSubs = osPromise ? await raceWithFallback(osPromise, 400, [], timerBag) : [];
+        var vdrkSubs = await raceWithFallback(vdrkPromise, 350, [], timerBag);
         var aggregatedSubs = mergeSubtitles(nativeSubs, osSubs, vdrkSubs);
 
         if (aggregatedSubs.length > 0) {
@@ -1489,6 +1523,9 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
     } catch (globalErr) {
         console.error('[7Movies] Unexpected plugin error: ' + globalErr.message);
         return [];
+    } finally {
+        timerBag.clearAll();
+        if (_7mTimerBag === timerBag) _7mTimerBag = null;
     }
 }
 

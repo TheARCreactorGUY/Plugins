@@ -11,8 +11,9 @@
 /* =========================================================================
    CONFIG BLOCK: If site changes domain, update ONLY the URLs in this block.
    ========================================================================= */
-var BASE_URL = 'https://www.1tamilmv.nl';
+var BASE_URL = 'https://www.1tamilmv.ch';
 var BACKUP_URLS = [
+    'https://www.1tamilmv.ch',
     'https://www.1tamilmv.nl',
     'https://www.1tamilmv.de'
 ];
@@ -43,11 +44,48 @@ function escapeRegExp(str) {
     return String(str || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+var _t1mvTimerBag = null;
+
+function createTimerBag() {
+    var ids = [];
+    return {
+        set: function(fn, ms) {
+            var id = setTimeout(function() {
+                var idx = ids.indexOf(id);
+                if (idx >= 0) ids.splice(idx, 1);
+                fn();
+            }, ms);
+            ids.push(id);
+            return id;
+        },
+        clear: function(id) {
+            if (id !== undefined && id !== null) {
+                clearTimeout(id);
+                var idx = ids.indexOf(id);
+                if (idx >= 0) ids.splice(idx, 1);
+            }
+        },
+        clearAll: function() {
+            for (var i = 0; i < ids.length; i++) {
+                clearTimeout(ids[i]);
+            }
+            ids.length = 0;
+        }
+    };
+}
+
+function sleepWithBag(ms) {
+    var setFn = _t1mvTimerBag ? _t1mvTimerBag.set : setTimeout;
+    return new Promise(function(r) { setFn(r, ms); });
+}
+
 function safeFetch(url, options, timeoutMs) {
     timeoutMs = timeoutMs || 4500;
     var timer;
+    var setFn = _t1mvTimerBag ? _t1mvTimerBag.set : setTimeout;
+    var clearFn = _t1mvTimerBag ? _t1mvTimerBag.clear : clearTimeout;
     var timeoutPromise = new Promise(function(_, reject) {
-        timer = setTimeout(function() {
+        timer = setFn(function() {
             reject(new Error('Request timed out: ' + url));
         }, timeoutMs);
     });
@@ -56,7 +94,7 @@ function safeFetch(url, options, timeoutMs) {
     try {
         fetchPromise = Promise.resolve(fetch(url, options));
     } catch (syncErr) {
-        clearTimeout(timer);
+        clearFn(timer);
         return Promise.reject(syncErr);
     }
 
@@ -64,10 +102,10 @@ function safeFetch(url, options, timeoutMs) {
         fetchPromise,
         timeoutPromise
     ]).then(function(res) {
-        clearTimeout(timer);
+        clearFn(timer);
         return res;
     }, function(err) {
-        clearTimeout(timer);
+        clearFn(timer);
         throw err;
     });
 }
@@ -81,7 +119,7 @@ async function fetchWithRetry(url, options, timeoutMs, retries) {
             if (res && (res.status === 525 || res.status === 522 || res.status === 520 || res.status === 502 || res.status === 503 || res.status === 504)) {
                 try { if (res.body && typeof res.body.cancel === 'function') res.body.cancel(); } catch (_) {}
                 if (attempt < retries) {
-                    await new Promise(function(r) { setTimeout(r, 350 + attempt * 250); });
+                    await sleepWithBag(350 + attempt * 250);
                     continue;
                 }
             }
@@ -89,7 +127,7 @@ async function fetchWithRetry(url, options, timeoutMs, retries) {
         } catch (err) {
             lastErr = err;
             if (attempt < retries) {
-                await new Promise(function(r) { setTimeout(r, 250); });
+                await sleepWithBag(250);
             }
         }
     }
@@ -371,21 +409,33 @@ function parseAudiosFromText(text, fallbackLang) {
         if (distinct.indexOf(found[i].code) === -1) distinct.push(found[i].code);
     }
 
+    var tagToIso = {
+        'TAM': 'ta', 'TEL': 'te', 'HIN': 'hi', 'MAL': 'ml', 'KAN': 'kn', 'ENG': 'en',
+        'KOR': 'ko', 'JPN': 'ja', 'SPA': 'es', 'FRA': 'fr', 'GER': 'de', 'ITA': 'it',
+        'RUS': 'ru', 'CHI': 'zh', 'BEN': 'bn', 'MAR': 'mr', 'PAN': 'pa', 'POR': 'pt', 'ARA': 'ar'
+    };
+    var isoList = [];
+    for (var di = 0; di < distinct.length; di++) {
+        if (tagToIso[distinct[di]]) isoList.push(tagToIso[distinct[di]]);
+    }
+
     if (distinct.length > 1) {
-        return { isMulti: true, primary: 'Multi', tag: 'MULTI', badge: '[MULTI] [' + distinct.join(' · ') + ']', languages: distinct };
+        return { isMulti: true, primary: 'Multi', tag: 'MULTI', code: 'multi', badge: '[MULTI] [' + distinct.join(' · ') + ']', languages: isoList };
     }
     if (distinct.length === 1) {
         var tag = distinct[0];
-        return { isMulti: false, primary: LANGUAGE_NAMES[tag] || tag, tag: tag, badge: '[' + tag + ']', languages: distinct };
+        var iso = tagToIso[tag] || tag.toLowerCase();
+        return { isMulti: false, primary: LANGUAGE_NAMES[tag] || tag, tag: tag, code: iso, badge: '[' + tag + ']', languages: [iso] };
     }
     if (isMultiCue) {
-        return { isMulti: true, primary: 'Multi', tag: 'MULTI', badge: '[MULTI]', languages: [] };
+        return { isMulti: true, primary: 'Multi', tag: 'MULTI', code: 'multi', badge: '[MULTI]', languages: [] };
     }
 
     var fbMap = { 'ta': 'TAM', 'te': 'TEL', 'hi': 'HIN', 'ml': 'MAL', 'kn': 'KAN', 'en': 'ENG', 'ko': 'KOR', 'ja': 'JPN', 'bn': 'BEN', 'mr': 'MAR', 'pa': 'PAN' };
     var fbCode = String(fallbackLang || 'ta').toLowerCase().slice(0, 2);
     var fbTag = fbMap[fbCode] || 'TAM';
-    return { isMulti: false, primary: LANGUAGE_NAMES[fbTag] || fbTag, tag: fbTag, badge: '[' + fbTag + ']', languages: [fbTag] };
+    var fbIso = tagToIso[fbTag] || fbCode;
+    return { isMulti: false, primary: LANGUAGE_NAMES[fbTag] || fbTag, tag: fbTag, code: fbIso, badge: '[' + fbTag + ']', languages: [fbIso] };
 }
 
 function detectEmbeddedSubs(text) {
@@ -973,7 +1023,7 @@ async function analyzeCloudStreamHealth(streamUrl, refererUrl) {
         }
         if (res && (res.status === 429 || res.status === 502 || res.status === 503 || res.status === 504)) {
             try { if (res.body && typeof res.body.cancel === 'function') res.body.cancel(); } catch (_) {}
-            await new Promise(function(r) { setTimeout(r, 350); });
+            await sleepWithBag(350);
             res = await safeFetch(streamUrl, { method: 'GET', headers: reqHeaders, redirect: 'follow' }, 6000);
         }
 
@@ -1130,6 +1180,8 @@ async function resolveCyberloom(release) {
 }
 
 async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
+    var timerBag = createTimerBag();
+    _t1mvTimerBag = timerBag;
     try {
         var callArgs = (typeof globalThis !== 'undefined' && globalThis.__CALL_ARGS__) || {};
         extraArgs = Object.assign({}, callArgs, extraArgs || {});
@@ -1197,6 +1249,9 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
                 : '';
 
             var searchPromises = [search1TamilMV(searchTitle)];
+            if (searchTitle.length <= 3 && meta.year) {
+                searchPromises.push(search1TamilMV(searchTitle + ' ' + meta.year));
+            }
             if (shortTitle && shortTitle !== searchTitle && shortTitle.length >= 4) {
                 searchPromises.push(search1TamilMV(shortTitle));
             }
@@ -1308,12 +1363,14 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
                 provider: PROVIDER_ID,
                 server: 'MessyCloud',
                 subServer: srv.serverName,
-                language: audio.tag.toLowerCase(),
+                language: audio.isMulti ? 'multi' : (audio.code || audio.tag.toLowerCase()),
                 audio: {
                     isMulti: audio.isMulti,
                     primary: audio.primary,
                     tag: audio.tag,
-                    badge: audio.badge
+                    code: audio.code || (audio.isMulti ? 'multi' : audio.tag.toLowerCase()),
+                    badge: audio.badge,
+                    languages: audio.languages || []
                 },
                 hdrType: tech.hdrType,
                 codec: tech.codec,
@@ -1345,6 +1402,9 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
     } catch (e) {
         console.error('[1TamilMV] Unhandled error: ' + (e && e.message ? e.message : e));
         return [];
+    } finally {
+        timerBag.clearAll();
+        if (_t1mvTimerBag === timerBag) _t1mvTimerBag = null;
     }
 }
 

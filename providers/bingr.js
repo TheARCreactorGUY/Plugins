@@ -702,7 +702,7 @@ function parseBingrAudioMeta(src, fallbackLang) {
     var langStr = String((src && src.language) || '').trim();
     if (!langStr || /^original$/i.test(langStr) || /^und$/i.test(langStr)) {
         var origInfo = getLanguageInfo(fallbackLang, 'en');
-        return { isMulti: false, primary: origInfo.name, tag: origInfo.tag, code: origInfo.code, badge: '[' + origInfo.tag + ']', languages: [origInfo.code] };
+        return { isMulti: false, primary: origInfo.name, tag: origInfo.tag, code: origInfo.code, badge: '[' + origInfo.tag + ']', languages: [origInfo.code], usedFallback: true };
     }
     if (/\b(?:multi|dual)\b/i.test(langStr)) {
         return { isMulti: true, primary: 'Multi', tag: 'MULTI', code: 'multi', badge: '[MULTI]', languages: [] };
@@ -1167,6 +1167,7 @@ function buildBingrWatchStreams(decoded, serverLabel, watchBase, fallbackLang, t
             server: 'Direct',
             subServer: labelName,
             language: aMeta.code,
+            _usedFallbackLang: Boolean(aMeta.usedFallback),
             audio: {
                 isMulti: aMeta.isMulti,
                 primary: aMeta.primary,
@@ -1393,9 +1394,9 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
         subTasks.push(vdrkPromise);
         var graceTimer;
         var subRace = await Promise.race([
-            Promise.allSettled(subTasks).then(function(r) { clearTimeout(graceTimer); return r; }),
+            Promise.allSettled(subTasks).then(function(r) { timerBag.clear(graceTimer); return r; }),
             new Promise(function(resolve) {
-                graceTimer = setTimeout(function() { resolve([]); }, 800);
+                graceTimer = timerBag.set(function() { resolve([]); }, 800);
             })
         ]);
         if (Array.isArray(subRace)) subResults = subRace;
@@ -1409,6 +1410,21 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
             for (var s = 0; s < list.length; s++) {
                 var st = list[s];
                 if (!st || !st.url) continue;
+                if (st._usedFallbackLang && meta.originalLanguage) {
+                    var realOrig = getLanguageInfo(meta.originalLanguage, 'en');
+                    if (realOrig && realOrig.code) {
+                        st.language = realOrig.code;
+                        st.audio = {
+                            isMulti: false,
+                            primary: realOrig.name,
+                            tag: realOrig.tag,
+                            code: realOrig.code,
+                            badge: '[' + realOrig.tag + ']',
+                            languages: [realOrig.code]
+                        };
+                    }
+                }
+                delete st._usedFallbackLang;
                 // Ensure final accurate title/year prefix even if resolved after stream fetch started
                 formatStreamLabels(st, finalPrefix);
                 var uKey = st.url + '|' + (st.quality || '');
@@ -1432,12 +1448,12 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
         var perLangCount = {};
         function pushSubs(list) {
             if (!Array.isArray(list)) return;
-            for (var k = 0; k < list.length; k++) {
+            for (var k = 0; k < list.length && masterSubs.length < 55; k++) {
                 var sub = list[k];
                 if (!sub || !sub.url || seenSubUrls[sub.url]) continue;
                 var lKey = String(sub.lang || sub.language || 'en').toLowerCase();
                 var lc = perLangCount[lKey] || 0;
-                if (lc >= 3) continue;
+                if (lc >= 2) continue;
                 seenSubUrls[sub.url] = true;
                 perLangCount[lKey] = lc + 1;
                 masterSubs.push(sub);

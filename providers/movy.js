@@ -286,11 +286,43 @@ function buildStreamHeaders(url) {
     return h;
 }
 
+var _movyTimerBag = null;
+
+function createTimerBag() {
+    var ids = [];
+    return {
+        set: function(fn, ms) {
+            var id = setTimeout(function() {
+                var idx = ids.indexOf(id);
+                if (idx >= 0) ids.splice(idx, 1);
+                fn();
+            }, ms);
+            ids.push(id);
+            return id;
+        },
+        clear: function(id) {
+            if (id !== undefined && id !== null) {
+                clearTimeout(id);
+                var idx = ids.indexOf(id);
+                if (idx >= 0) ids.splice(idx, 1);
+            }
+        },
+        clearAll: function() {
+            for (var i = 0; i < ids.length; i++) {
+                clearTimeout(ids[i]);
+            }
+            ids.length = 0;
+        }
+    };
+}
+
 function fetchWithTimeout(url, options, timeoutMs) {
     timeoutMs = timeoutMs || 3000;
     var timer;
+    var setFn = _movyTimerBag ? _movyTimerBag.set : setTimeout;
+    var clearFn = _movyTimerBag ? _movyTimerBag.clear : clearTimeout;
     var timeoutPromise = new Promise(function(_, reject) {
-        timer = setTimeout(function() {
+        timer = setFn(function() {
             reject(new Error('Request timeout (' + timeoutMs + 'ms)'));
         }, timeoutMs);
     });
@@ -298,10 +330,10 @@ function fetchWithTimeout(url, options, timeoutMs) {
         fetch(url, options),
         timeoutPromise
     ]).then(function(res) {
-        clearTimeout(timer);
+        clearFn(timer);
         return res;
     }, function(err) {
-        clearTimeout(timer);
+        clearFn(timer);
         throw err;
     });
 }
@@ -1266,6 +1298,8 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
 
     if (!tmdbId) return [];
 
+    var timerBag = createTimerBag();
+    _movyTimerBag = timerBag;
     try {
         var isMovie = mediaType === 'movie';
         var vdrkPromise = fetchVdrkSubtitles(tmdbId, mediaType, season, episode);
@@ -1314,8 +1348,8 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
                 function finishNow() {
                     if (settledAll) return;
                     settledAll = true;
-                    clearTimeout(hardTimer);
-                    if (graceTimer) clearTimeout(graceTimer);
+                    timerBag.clear(hardTimer);
+                    if (graceTimer) timerBag.clear(graceTimer);
                     resolve(collected);
                 }
                 SERVERS.forEach(function(srv) {
@@ -1329,7 +1363,7 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
                                 if (collected[x].streams && collected[x].streams.length > 0) withStreams++;
                             }
                             if (!graceTimer && withStreams >= 3) {
-                                graceTimer = setTimeout(finishNow, 1800);
+                                graceTimer = timerBag.set(finishNow, 1800);
                             }
                         }
                         if (completed >= SERVERS.length) finishNow();
@@ -1339,7 +1373,7 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
                         if (completed >= SERVERS.length) finishNow();
                     });
                 });
-                hardTimer = setTimeout(finishNow, 4800);
+                hardTimer = timerBag.set(finishNow, 4800);
             }));
         }
 
@@ -1394,9 +1428,9 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
         subTasks.push(vdrkPromise);
         var subGraceTimer;
         var subRace = await Promise.race([
-            Promise.allSettled(subTasks).then(function(r) { clearTimeout(subGraceTimer); return r; }),
+            Promise.allSettled(subTasks).then(function(r) { timerBag.clear(subGraceTimer); return r; }),
             new Promise(function(resolve) {
-                subGraceTimer = setTimeout(function() { resolve([]); }, 800);
+                subGraceTimer = timerBag.set(function() { resolve([]); }, 800);
             })
         ]);
 
@@ -1436,6 +1470,9 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
     } catch (globalErr) {
         console.error('[Movy] Unexpected plugin error: ' + (globalErr && globalErr.message ? globalErr.message : globalErr));
         return [];
+    } finally {
+        timerBag.clearAll();
+        if (_movyTimerBag === timerBag) _movyTimerBag = null;
     }
 }
 

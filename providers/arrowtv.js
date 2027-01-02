@@ -440,20 +440,47 @@ function cleanSubLabel(raw) {
     return s;
 }
 
-async function fetchWithTimeout(url, options, timeoutMs) {
+function createTimerBag() {
+    var ids = [];
+    return {
+        set: function(fn, ms) {
+            var id = setTimeout(function() {
+                var i = ids.indexOf(id);
+                if (i >= 0) ids.splice(i, 1);
+                fn();
+            }, ms);
+            ids.push(id);
+            return id;
+        },
+        clear: function(id) {
+            if (id === undefined || id === null) return;
+            clearTimeout(id);
+            var i = ids.indexOf(id);
+            if (i >= 0) ids.splice(i, 1);
+        },
+        clearAll: function() {
+            for (var i = 0; i < ids.length; i++) clearTimeout(ids[i]);
+            ids.length = 0;
+        }
+    };
+}
+
+async function fetchWithTimeout(url, options, timeoutMs, timerBag) {
     timeoutMs = timeoutMs || 3500;
     var timer;
+    var setFn = timerBag ? timerBag.set : setTimeout;
+    var clearFn = timerBag ? timerBag.clear : clearTimeout;
     var timeoutPromise = new Promise(function(_, reject) {
-        timer = setTimeout(function() {
+        timer = setFn(function() {
             reject(new Error('Request timeout (' + timeoutMs + 'ms)'));
         }, timeoutMs);
     });
     try {
         var res = await Promise.race([fetch(url, options), timeoutPromise]);
-        clearTimeout(timer);
+        clearFn(timer);
         return res;
     } catch (err) {
-        clearTimeout(timer);
+        clearFn(timer);
         throw err;
     }
 }
@@ -1312,13 +1339,13 @@ async function queryPunkflix(tmdbId, mediaType, season, episode, meta) {
     return { streams: streams, subtitles: subtitles };
 }
 
-async function queryOpenSubtitles(imdbId, mediaType, season, episode) {
+async function queryOpenSubtitles(imdbId, mediaType, season, episode, timerBag) {
     if (!imdbId || !/^tt\d+$/i.test(String(imdbId).trim())) return [];
     try {
         var subUrl = mediaType === 'movie'
             ? (OPENSUBS_BASE + '/movie/' + encodeURIComponent(imdbId) + '.json')
             : (OPENSUBS_BASE + '/series/' + encodeURIComponent(imdbId) + ':' + (season || 1) + ':' + (episode || 1) + '.json');
-        var res = await fetchWithTimeout(subUrl, { headers: { 'User-Agent': USER_AGENT, 'Accept': 'application/json' } }, 2500);
+        var res = await fetchWithTimeout(subUrl, { headers: { 'User-Agent': USER_AGENT, 'Accept': 'application/json' } }, 2500, timerBag);
         if (!res || !res.ok) return [];
         var data = await res.json();
         var list = data && Array.isArray(data.subtitles) ? data.subtitles : [];
@@ -1344,7 +1371,7 @@ async function queryOpenSubtitles(imdbId, mediaType, season, episode) {
         var out = [];
         var perLang = {};
         var seen = {};
-        for (var j = 0; j < scored.length; j++) {
+        for (var j = 0; j < scored.length && out.length < 40; j++) {
             var item = scored[j];
             if (seen[item.url]) continue;
             var cnt = perLang[item.language] || 0;
@@ -1359,12 +1386,12 @@ async function queryOpenSubtitles(imdbId, mediaType, season, episode) {
     }
 }
 
-async function queryVdrkSubtitles(tmdbId, mediaType, season, episode) {
+async function queryVdrkSubtitles(tmdbId, mediaType, season, episode, timerBag) {
     try {
         var subUrl = mediaType === 'movie'
             ? (SUB_VDRK_URL + '/movie/' + encodeURIComponent(tmdbId))
             : (SUB_VDRK_URL + '/tv/' + encodeURIComponent(tmdbId) + '/' + (season || 1) + '/' + (episode || 1));
-        var res = await fetchWithTimeout(subUrl, { headers: { 'User-Agent': USER_AGENT } }, 2500);
+        var res = await fetchWithTimeout(subUrl, { headers: { 'User-Agent': USER_AGENT } }, 2500, timerBag);
         if (!res || !res.ok) return [];
         var list = await res.json();
         if (!Array.isArray(list)) return [];
@@ -1389,6 +1416,7 @@ async function queryVdrkSubtitles(tmdbId, mediaType, season, episode) {
 }
 
 async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
+    var timerBag = createTimerBag();
     try {
         var callArgs = (typeof globalThis !== 'undefined' && globalThis.__CALL_ARGS__) || {};
         extraArgs = Object.assign({}, callArgs, extraArgs || {});
@@ -1401,11 +1429,11 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
 
         var latestVdrk = [];
         var latestOpenSubs = [];
-        var vdrkPromise = queryVdrkSubtitles(tmdbId, normType, season, episode)
+        var vdrkPromise = queryVdrkSubtitles(tmdbId, normType, season, episode, timerBag)
             .then(function(r) { latestVdrk = r || []; return latestVdrk; })
             .catch(function() { return []; });
         var openSubsPromise = meta.imdbId
-            ? queryOpenSubtitles(meta.imdbId, normType, season, episode)
+            ? queryOpenSubtitles(meta.imdbId, normType, season, episode, timerBag)
                 .then(function(r) { latestOpenSubs = r || []; return latestOpenSubs; })
                 .catch(function() { return []; })
             : null;
@@ -1447,11 +1475,11 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
         if (openSubsPromise) subWaits.push(openSubsPromise);
         await new Promise(function(resolve) {
             var done = false;
-            var t = setTimeout(function() {
+            var t = timerBag.set(function() {
                 if (!done) { done = true; resolve(); }
             }, 250);
             Promise.allSettled(subWaits).then(function() {
-                if (!done) { done = true; clearTimeout(t); resolve(); }
+                if (!done) { done = true; timerBag.clear(t); resolve(); }
             });
         });
 
@@ -1473,6 +1501,8 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
         return allStreams;
     } catch (_) {
         return [];
+    } finally {
+        timerBag.clearAll();
     }
 }
 

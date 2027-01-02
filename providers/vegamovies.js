@@ -44,11 +44,48 @@ var DEFAULT_HEADERS = {
 
 var DEFUNCT_OR_AD_REGEX = /busycdn|rtmark|redirect|advert|ad\.|shortlink|clk|icy-king-205d|download\.goldmines|goldmines\.server-|cdn\.faceboook\.workers\.dev|fuckingfast|rapidgator|1fichier|katfile|negn6f|fastly\.com\/documentation|bit\.ly|t\.me|telegram|whatsapp|how-to|tutorial|dmca/i;
 
+var _vmTimerBag = null;
+
+function createTimerBag() {
+    var ids = [];
+    return {
+        set: function(fn, ms) {
+            var id = setTimeout(function() {
+                var idx = ids.indexOf(id);
+                if (idx >= 0) ids.splice(idx, 1);
+                fn();
+            }, ms);
+            ids.push(id);
+            return id;
+        },
+        clear: function(id) {
+            if (id !== undefined && id !== null) {
+                clearTimeout(id);
+                var idx = ids.indexOf(id);
+                if (idx >= 0) ids.splice(idx, 1);
+            }
+        },
+        clearAll: function() {
+            for (var i = 0; i < ids.length; i++) {
+                clearTimeout(ids[i]);
+            }
+            ids.length = 0;
+        }
+    };
+}
+
+function sleepWithBag(ms) {
+    var setFn = _vmTimerBag ? _vmTimerBag.set : setTimeout;
+    return new Promise(function(r) { setFn(r, ms); });
+}
+
 function safeFetch(url, options, timeoutMs) {
     timeoutMs = timeoutMs || 4200;
     var timer;
+    var setFn = _vmTimerBag ? _vmTimerBag.set : setTimeout;
+    var clearFn = _vmTimerBag ? _vmTimerBag.clear : clearTimeout;
     var timeoutPromise = new Promise(function(_, reject) {
-        timer = setTimeout(function() {
+        timer = setFn(function() {
             reject(new Error('Request timed out: ' + url));
         }, timeoutMs);
     });
@@ -57,7 +94,7 @@ function safeFetch(url, options, timeoutMs) {
     try {
         fetchPromise = Promise.resolve(fetch(url, options));
     } catch (syncErr) {
-        clearTimeout(timer);
+        clearFn(timer);
         return Promise.reject(syncErr);
     }
 
@@ -65,10 +102,10 @@ function safeFetch(url, options, timeoutMs) {
         fetchPromise,
         timeoutPromise
     ]).then(function(res) {
-        clearTimeout(timer);
+        clearFn(timer);
         return res;
     }, function(err) {
-        clearTimeout(timer);
+        clearFn(timer);
         throw err;
     });
 }
@@ -478,21 +515,33 @@ function parseAudiosFromText(text, fallbackLang) {
         if (distinct.indexOf(found[i].code) === -1) distinct.push(found[i].code);
     }
 
+    var tagToIso = {
+        'HIN': 'hi', 'ENG': 'en', 'TAM': 'ta', 'TEL': 'te', 'MAL': 'ml', 'KAN': 'kn',
+        'BEN': 'bn', 'MAR': 'mr', 'PAN': 'pa', 'KOR': 'ko', 'JPN': 'ja', 'SPA': 'es',
+        'FRA': 'fr', 'GER': 'de', 'ITA': 'it', 'RUS': 'ru', 'CHI': 'zh', 'POR': 'pt', 'ARA': 'ar'
+    };
+    var isoList = [];
+    for (var di = 0; di < distinct.length; di++) {
+        if (tagToIso[distinct[di]]) isoList.push(tagToIso[distinct[di]]);
+    }
+
     if (distinct.length > 1) {
-        return { isMulti: true, primary: 'Multi', tag: 'MULTI', badge: '[MULTI] [' + distinct.join(' · ') + ']' };
+        return { isMulti: true, primary: 'Multi', tag: 'MULTI', code: 'multi', badge: '[MULTI] [' + distinct.join(' · ') + ']', languages: isoList };
     }
     if (distinct.length === 1) {
         var tag = distinct[0];
-        return { isMulti: false, primary: LANGUAGE_NAMES[tag] || tag, tag: tag, badge: '[' + tag + ']' };
+        var iso = tagToIso[tag] || tag.toLowerCase();
+        return { isMulti: false, primary: LANGUAGE_NAMES[tag] || tag, tag: tag, code: iso, badge: '[' + tag + ']', languages: [iso] };
     }
     if (isMultiCue) {
-        return { isMulti: true, primary: 'Multi', tag: 'MULTI', badge: '[MULTI]' };
+        return { isMulti: true, primary: 'Multi', tag: 'MULTI', code: 'multi', badge: '[MULTI]', languages: [] };
     }
 
     var fbMap = { 'hi': 'HIN', 'en': 'ENG', 'ta': 'TAM', 'te': 'TEL', 'ml': 'MAL', 'kn': 'KAN', 'bn': 'BEN', 'mr': 'MAR', 'pa': 'PAN', 'ko': 'KOR', 'ja': 'JPN' };
     var fbCode = String(fallbackLang || 'hi').toLowerCase().slice(0, 2);
     var fbTag = fbMap[fbCode] || 'HIN';
-    return { isMulti: false, primary: LANGUAGE_NAMES[fbTag] || fbTag, tag: fbTag, badge: '[' + fbTag + ']' };
+    var fbIso = tagToIso[fbTag] || fbCode;
+    return { isMulti: false, primary: LANGUAGE_NAMES[fbTag] || fbTag, tag: fbTag, code: fbIso, badge: '[' + fbTag + ']', languages: [fbIso] };
 }
 
 function detectEmbeddedSubs(text) {
@@ -687,7 +736,7 @@ async function probeCloudStreamHealth(streamUrl) {
         }, 5000);
         if (probeRes && probeRes.status === 429) {
             try { if (probeRes.body && typeof probeRes.body.cancel === 'function') probeRes.body.cancel(); } catch (_) {}
-            await new Promise(function(r) { setTimeout(r, 350); });
+            await sleepWithBag(350);
             probeRes = await safeFetch(streamUrl, {
                 method: 'GET',
                 headers: reqHeaders,
@@ -821,7 +870,7 @@ async function resolvePixelCloud(pixelUrl) {
 async function resolveVcloudUrl(vcloudUrl, refererUrl) {
     try {
         var r1 = await safeFetch(vcloudUrl, {
-            headers: { 'User-Agent': USER_AGENT, 'Accept': 'text/html,*/*;q=0.8', 'Referer': refererUrl || (BASE_URL + '/') }
+            headers: { 'User-Agent': USER_AGENT, 'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9', 'Referer': refererUrl || (BASE_URL + '/') }
         }, 4500);
         if (!r1 || !r1.ok) return [];
         var h1 = await r1.text();
@@ -841,7 +890,7 @@ async function resolveVcloudUrl(vcloudUrl, refererUrl) {
         if (!nextUrl || !/^https?:\/\//i.test(nextUrl)) return [];
 
         var r2 = await safeFetch(nextUrl, {
-            headers: { 'User-Agent': USER_AGENT, 'Accept': 'text/html,*/*;q=0.8', 'Referer': r1.url || vcloudUrl }
+            headers: { 'User-Agent': USER_AGENT, 'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9', 'Referer': r1.url || vcloudUrl }
         }, 4500);
         if (!r2 || !r2.ok) return [];
         var h2 = await r2.text();
@@ -953,7 +1002,7 @@ async function resolveVcloudUrl(vcloudUrl, refererUrl) {
 async function resolveHubCloud(hubUrl, refererUrl) {
     try {
         var res = await safeFetch(hubUrl, {
-            headers: { 'User-Agent': USER_AGENT, 'Accept': 'text/html,*/*;q=0.8', 'Referer': refererUrl || (BASE_URL + '/') }
+            headers: { 'User-Agent': USER_AGENT, 'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9', 'Referer': refererUrl || (BASE_URL + '/') }
         }, 4200);
         if (!res || !res.ok) return [];
         var text = await res.text();
@@ -1134,16 +1183,24 @@ async function resolveFastDlOne(fastDlUrl) {
 }
 
 function sliceEpisodeHtml(html, eNum) {
-    var epHeaderRe = /(?:-:\s*)?(?:Episodes?|Ep)\s*[:._-]?\s*0*(\d+)(?:\s*:-)?/gi;
+    var headEnd = html.search(/<\/head>/i);
+    var entryIdx = html.search(/class=["'][^"']*entry-content/i);
+    var minIdx = entryIdx >= 0 ? entryIdx : (headEnd >= 0 ? headEnd : 0);
+    var epHeaderRe = /(?:-:\s*)?\b(?:Episodes?|Ep)\b\s*[:._-]?\s*0*(\d+)(?:\s*:-)?/gi;
     var marks = [];
     var em;
     while ((em = epHeaderRe.exec(html)) !== null) {
+        if (em.index < minIdx) continue;
+        var preCtx = html.slice(Math.max(minIdx, em.index - 160), em.index);
+        if (/<h1\b[^>]*>(?:(?!(<\/h1>)).)*$/i.test(preCtx) || /<title\b[^>]*>(?:(?!(<\/title>)).)*$/i.test(preCtx)) continue;
+        var tailCtx = html.slice(em.index, em.index + 45);
+        if (/\badded\b/i.test(tailCtx)) continue;
         marks.push({ ep: parseInt(em[1], 10), index: em.index });
     }
     if (marks.length <= 1) return html;
     var matched = marks.filter(function(p) { return p.ep === eNum; });
     if (matched.length === 0) return '';
-    var st = matched[0].index;
+    var st = matched[matched.length - 1].index;
     var nextMark = null;
     for (var i = 0; i < marks.length; i++) {
         if (marks[i].index > st && marks[i].ep !== eNum) {
@@ -1236,7 +1293,7 @@ async function resolveNexdriveTargetObj(nexRes, refererUrl) {
 async function resolveNexdrive(nexdriveUrl, isMovie, eNum, refererUrl) {
     try {
         var res = await safeFetch(nexdriveUrl, {
-            headers: { 'User-Agent': USER_AGENT, 'Accept': 'text/html,*/*;q=0.8', 'Referer': refererUrl || (BASE_URL + '/') },
+            headers: { 'User-Agent': USER_AGENT, 'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9', 'Referer': refererUrl || (BASE_URL + '/') },
             redirect: 'follow'
         }, 4500);
         if (!res || !res.ok) return [];
@@ -1329,7 +1386,8 @@ function scoreCandidates(candidates, meta, isMovie, sNum) {
         var candTitle = cand.title;
         var candTokens = candClean.split(' ');
         var exactImdbHit = !!(meta.imdbId && cand.imdbId && cand.imdbId.toLowerCase() === meta.imdbId.toLowerCase());
-        if (meta.imdbId && cand.imdbId && !exactImdbHit) continue;
+        var imdbMismatch = !!(meta.imdbId && cand.imdbId && !exactImdbHit);
+        if (imdbMismatch && isMovie) continue;
 
         var score = 0;
         if (exactImdbHit) {
@@ -1344,10 +1402,12 @@ function scoreCandidates(candidates, meta, isMovie, sNum) {
                     matchedWords++;
                 }
             }
+            if (imdbMismatch && (matchedWords < targetWords.length || candClean.indexOf(targetClean) < 0)) continue;
             var shortOk = shortClean && shortClean.length >= 2 && candTokens.indexOf(shortClean) >= 0;
             if (!shortOk && matchedWords / targetWords.length < 0.7) continue;
             score += matchedWords * 14;
             if (candClean.indexOf(targetClean) >= 0) score += 35;
+            if (imdbMismatch) score -= 30;
 
             var strippedCand = cleanTitle(stripReleaseMetadata(candTitle));
             var isColonSub = new RegExp('^\\s*(?:download\\s+)?' + escapeRegExp(meta.title.trim()) + '\\s*:', 'i').test(decodeHtmlEntities(candTitle));
@@ -1389,9 +1449,13 @@ function scoreCandidates(candidates, meta, isMovie, sNum) {
             if (rangeMatch) {
                 var rA = parseInt(rangeMatch[1], 10);
                 var rB = parseInt(rangeMatch[2], 10);
-                score += (sNum >= rA && sNum <= rB) ? 70 : -140;
+                if (sNum < rA || sNum > rB) continue;
+                score += 70;
             } else if (singleMatch) {
-                score += (parseInt(singleMatch[1], 10) === sNum) ? 85 : -140;
+                if (parseInt(singleMatch[1], 10) !== sNum) continue;
+                score += 85;
+            } else if (imdbMismatch) {
+                continue;
             } else if (/complete|series|\bep(?:isode)?s?\b/i.test(candTitle)) {
                 score += 25;
             } else if (!exactImdbHit) {
@@ -1433,15 +1497,25 @@ function extractPostLinks(postHtml, isMovie, sNum) {
         if (sPos.length > 1) {
             var starts = sPos.filter(function(p) { return p.season === sNum; });
             if (starts.length > 0) {
-                var stIdx = starts[0].index;
-                var nextPos = null;
-                for (var sp = 0; sp < sPos.length; sp++) {
-                    if (sPos[sp].index > stIdx && sPos[sp].season !== sNum) {
-                        nextPos = sPos[sp];
+                var hostLinkRe = /(?:nexdrive|v-?cloud|fast-?dl|hubcloud|hubdrive|mdrive)\./i;
+                var chosenSlice = '';
+                for (var si = 0; si < starts.length; si++) {
+                    var stIdx = starts[si].index;
+                    var nextPos = null;
+                    for (var sp = 0; sp < sPos.length; sp++) {
+                        if (sPos[sp].index > stIdx && sPos[sp].season !== sNum) {
+                            nextPos = sPos[sp];
+                            break;
+                        }
+                    }
+                    var candidateSlice = postHtml.slice(stIdx, nextPos ? nextPos.index : postHtml.length);
+                    if (hostLinkRe.test(candidateSlice)) {
+                        chosenSlice = candidateSlice;
                         break;
                     }
+                    if (!chosenSlice) chosenSlice = candidateSlice;
                 }
-                scanHtml = postHtml.slice(stIdx, nextPos ? nextPos.index : postHtml.length);
+                scanHtml = chosenSlice;
             }
         }
     }
@@ -1568,6 +1642,8 @@ async function resolveSelectedLinks(selectedLinks, postUrl, isMovie, eNum) {
 }
 
 async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
+    var timerBag = createTimerBag();
+    _vmTimerBag = timerBag;
     try {
         var callArgs = (typeof globalThis !== 'undefined' && globalThis.__CALL_ARGS__) || {};
         extraArgs = Object.assign({}, callArgs, extraArgs || {});
@@ -1596,7 +1672,10 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
             searchPromises.push(searchRogmoviesWpJson(shortSubTitle));
         }
         if (isMovie && meta.year) searchPromises.push(searchRogmoviesWpJson(searchTitle + ' ' + meta.year));
-        else if (!isMovie) searchPromises.push(searchRogmoviesWpJson(searchTitle + ' Season ' + sNum));
+        else if (!isMovie) {
+            searchPromises.push(searchVegamoviezTypesense(searchTitle + ' Season ' + sNum));
+            searchPromises.push(searchRogmoviesWpJson(searchTitle + ' Season ' + sNum));
+        }
         searchPromises.push(searchRogmoviesWpJson(searchTitle));
 
         var searchBatches = await Promise.all(searchPromises);
@@ -1691,7 +1770,7 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
                     provider: PROVIDER_ID,
                     server: item.serverName,
                     subServer: item.displayName,
-                    language: (audioInfo.tag || 'hin').toLowerCase(),
+                    language: audioInfo.isMulti ? 'multi' : (audioInfo.code || (audioInfo.tag || 'hin').toLowerCase()),
                     headers: item.headers || { 'User-Agent': USER_AGENT },
                     subtitles: [],
                     audio: audioInfo,
@@ -1727,6 +1806,9 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
     } catch (e) {
         console.error('[Vegamovies] Unhandled error: ' + (e && e.message ? e.message : e));
         return [];
+    } finally {
+        timerBag.clearAll();
+        if (_vmTimerBag === timerBag) _vmTimerBag = null;
     }
 }
 

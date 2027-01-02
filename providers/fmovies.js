@@ -13,8 +13,9 @@
    CONFIG BLOCK: If site changes domain, update ONLY the URLs in this block.
    ========================================================================= */
 var BASE_URL = 'https://ww8-fmovies.com';
-var VIDNEST_ORIGIN = 'https://vidnest.fun';
+var VIDNEST_ORIGIN = 'https://vidnest.org';
 var VIDNEST_API_BASE = 'https://promox.vidnest.fun';
+var VIDRIFT_PROXY_BASE = 'https://vidrift-cf.earn-4.workers.dev';
 var VIDROCK_ORIGIN = 'https://vidrock.net';
 var VIDROCK_API_BASE = 'https://vidrock.net/api';
 var VAULT_TMDB_BASE = 'https://euthopiar-vault.sehgalvansh716.workers.dev/3';
@@ -32,17 +33,20 @@ var UNREACHABLE_DIRECT_REGEX = /latencywriter-uplink\.com/i;
 var CLEAN_CDN_REGEX = /r2\.cloudflarestorage\.com|\.r2\.dev|googleusercontent\.com|googleapis\.com|s3\.amazonaws\.com/i;
 
 var VIDNEST_FAST_SERVERS = [
-    { id: 'flixhq', label: 'FlixHQ' },
+    { id: 'primesrc-prem', label: 'Hexa' },
     { id: 'primesrc', label: 'Prime' },
-    { id: 'vidlink', label: 'Hexa' }
+    { id: 'primesrc', label: 'Alfa', query: '?embed=voe' },
+    { id: 'flixhq', label: 'Beta' }
 ];
 var VIDNEST_SLOW_SERVERS = [
-    { id: 'yflix', label: 'YFlix' },
-    { id: 'rogflix', label: 'Rogflix' },
-    { id: 'vidzee', label: 'Vidzee' },
+    { id: 'primesrc', label: 'Ophim', query: '?embed=vidara' },
+    { id: 'hollymoviehd', label: 'Sigma' },
+    { id: 'yflix', label: 'Catflix' },
+    { id: 'rogflix', label: 'Filxer' },
+    { id: 'vidzee', label: 'Gama' },
     { id: 'ophim', label: 'Lamda' },
     { id: 'nextgencloudfabric', label: 'Zeta' },
-    { id: 'allmovies', label: 'AllMovies' }
+    { id: 'allmovies', label: 'Delta' }
 ];
 
 var LANGUAGE_MAP = {
@@ -522,7 +526,7 @@ async function decryptVidrockUrl(encryptedUrl) {
     return bytesToUtf8(new Uint8Array(plainBuf));
 }
 
-function unwrapProxyPath(rawUrl, fallbackHeaders) {
+function unwrapProxyPath(rawUrl, fallbackHeaders, srv) {
     if (!rawUrl || typeof rawUrl !== 'string') return { url: rawUrl, headers: fallbackHeaders };
     var match = rawUrl.match(/^\/(?:hls|sub)\/([^\/]+)/);
     if (match) {
@@ -537,25 +541,66 @@ function unwrapProxyPath(rawUrl, fallbackHeaders) {
         return { url: VIDNEST_API_BASE + rawUrl, headers: fallbackHeaders };
     }
     if (rawUrl.charAt(0) === '/') {
+        if (srv && srv.label === 'Alfa') {
+            return { url: VIDRIFT_PROXY_BASE + rawUrl, headers: fallbackHeaders };
+        }
         return { url: VIDNEST_API_BASE + rawUrl, headers: fallbackHeaders };
     }
     return { url: rawUrl, headers: fallbackHeaders };
 }
 
+var _fmTimerBag = null;
+
+function createTimerBag() {
+    var ids = [];
+    return {
+        set: function(fn, ms) {
+            var id = setTimeout(function() {
+                var i = ids.indexOf(id);
+                if (i >= 0) ids.splice(i, 1);
+                fn();
+            }, ms);
+            ids.push(id);
+            return id;
+        },
+        clear: function(id) {
+            if (id === undefined || id === null) return;
+            clearTimeout(id);
+            var i = ids.indexOf(id);
+            if (i >= 0) ids.splice(i, 1);
+        },
+        clearAll: function() {
+            for (var i = 0; i < ids.length; i++) clearTimeout(ids[i]);
+            ids.length = 0;
+        }
+    };
+}
+
+function sleepWithBag(ms) {
+    var bag = _fmTimerBag;
+    return new Promise(function(resolve) {
+        if (bag) bag.set(resolve, ms);
+        else setTimeout(resolve, ms);
+    });
+}
+
 async function fetchWithTimeout(url, options, timeoutMs) {
     timeoutMs = timeoutMs || 3000;
     var timer;
+    var bag = _fmTimerBag;
+    var setFn = bag ? bag.set : setTimeout;
+    var clearFn = bag ? bag.clear : clearTimeout;
     var timeoutPromise = new Promise(function(_, reject) {
-        timer = setTimeout(function() {
+        timer = setFn(function() {
             reject(new Error('Request timeout (' + timeoutMs + 'ms)'));
         }, timeoutMs);
     });
     try {
         var res = await Promise.race([fetch(url, options), timeoutPromise]);
-        clearTimeout(timer);
+        clearFn(timer);
         return res;
     } catch (err) {
-        clearTimeout(timer);
+        clearFn(timer);
         throw err;
     }
 }
@@ -669,7 +714,8 @@ async function queryVidnest(tmdbId, mediaType, season, episode, meta) {
     async function fetchServer(srv, timeoutMs) {
         try {
             var nonce = generateNonceBase64Url();
-            var url = VIDNEST_API_BASE + '/' + srv.id + pathTail + '?_n=' + encodeURIComponent(nonce);
+            var qSuffix = srv.query ? (srv.query + '&_n=') : '?_n=';
+            var url = VIDNEST_API_BASE + '/' + srv.id + pathTail + qSuffix + encodeURIComponent(nonce);
             var res = await fetchWithTimeout(url, { headers: apiHeaders }, timeoutMs);
             if (!res || !res.ok) return 0;
             var body = await res.json();
@@ -760,7 +806,7 @@ async function queryVidnest(tmdbId, mediaType, season, episode, meta) {
                 if (!item || !item.url || DEAD_HOST_REGEX.test(item.url)) continue;
 
                 var playHeaders = Object.assign({ 'User-Agent': USER_AGENT }, dec.headers || {}, item.headers || {});
-                var unwrapped = unwrapProxyPath(item.url, playHeaders);
+                var unwrapped = unwrapProxyPath(item.url, playHeaders, srv);
                 if (!unwrapped.url || unwrapped.url.indexOf('http') !== 0) continue;
                 var finalHeaders = Object.assign({}, unwrapped.headers || {});
                 if (CLEAN_CDN_REGEX.test(unwrapped.url)) {
@@ -839,8 +885,11 @@ async function queryVidnest(tmdbId, mediaType, season, episode, meta) {
         // Brief grace window for slow tier without stalling on currently-502/timeout mirrors
         await new Promise(function(resolve) {
             var done = false;
-            var t = setTimeout(function() { if (!done) { done = true; resolve(); } }, 350);
-            slowAll.then(function() { if (!done) { done = true; clearTimeout(t); resolve(); } });
+            var bag = _fmTimerBag;
+            var setFn = bag ? bag.set : setTimeout;
+            var clearFn = bag ? bag.clear : clearTimeout;
+            var t = setFn(function() { if (!done) { done = true; resolve(); } }, 350);
+            slowAll.then(function() { if (!done) { done = true; clearFn(t); resolve(); } });
         });
     } else {
         await slowAll;
@@ -1057,7 +1106,7 @@ async function fetchWith429Retry(url, options, timeoutMs) {
     var res = await fetchWithTimeout(url, options, timeoutMs);
     if (res && res.status === 429) {
         safeCancelBody(res);
-        await new Promise(function(r) { setTimeout(r, 250); });
+        await sleepWithBag(250);
         res = await fetchWithTimeout(url, options, timeoutMs);
     }
     return res;
@@ -1336,6 +1385,8 @@ async function filterPlayableStreams(candidates, meta) {
 }
 
 async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
+    var timerBag = createTimerBag();
+    _fmTimerBag = timerBag;
     try {
         var callArgs = (typeof globalThis !== 'undefined' && globalThis.__CALL_ARGS__) || {};
         extraArgs = Object.assign({}, callArgs, extraArgs || {});
@@ -1389,9 +1440,11 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
         if (openSubsPromise) subWaits.push(openSubsPromise);
         await new Promise(function(resolve) {
             var done = false;
-            var t = setTimeout(function() { if (!done) { done = true; resolve(); } }, 250);
+            var setFn = timerBag ? timerBag.set : setTimeout;
+            var clearFn = timerBag ? timerBag.clear : clearTimeout;
+            var t = setFn(function() { if (!done) { done = true; resolve(); } }, 250);
             Promise.allSettled(subWaits).then(function() {
-                if (!done) { done = true; clearTimeout(t); resolve(); }
+                if (!done) { done = true; clearFn(t); resolve(); }
             });
         });
 
@@ -1403,7 +1456,7 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
                 masterSubsMap.set(sub.url, sub);
             }
         }
-        var aggregatedSubs = capSubtitlesByLang(Array.from(masterSubsMap.values()), 4);
+        var aggregatedSubs = capSubtitlesByLang(Array.from(masterSubsMap.values()), 2).slice(0, 55);
         if (aggregatedSubs.length > 0) {
             for (var idx = 0; idx < playableStreams.length; idx++) {
                 playableStreams[idx].subtitles = aggregatedSubs;
@@ -1415,6 +1468,9 @@ async function getStreams(tmdbId, mediaType, season, episode, extraArgs) {
     } catch (globalErr) {
         console.error('[FMovies] Unexpected plugin error: ' + (globalErr && globalErr.message ? globalErr.message : String(globalErr)));
         return [];
+    } finally {
+        _fmTimerBag = null;
+        timerBag.clearAll();
     }
 }
 
